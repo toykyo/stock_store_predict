@@ -1,8 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 
 import { Pool } from "pg";
 
-import { requireEnv } from "./lib/env.mjs";
+import { getEnv, requireEnv } from "./lib/env.mjs";
 
 function getSeoulToday() {
   const formatter = new Intl.DateTimeFormat("en-CA", {
@@ -47,6 +47,102 @@ function addDays(dateText, days) {
   return date.toISOString().slice(0, 10);
 }
 
+function isWeekend(dateText) {
+  const date = new Date(`${dateText}T00:00:00+09:00`);
+  const day = date.getDay();
+  return day === 0 || day === 6;
+}
+
+function runPythonFile(args) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      getEnv("PYTHON_EXECUTABLE", "python"),
+      args,
+      {
+        cwd: process.cwd(),
+        env: process.env,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(stderr?.trim() || error.message));
+          return;
+        }
+
+        resolve(String(stdout ?? "").trim());
+      },
+    );
+  });
+}
+
+async function getKrxBusinessDayCheck(tradeDate) {
+  if (isWeekend(tradeDate)) {
+    return {
+      available: true,
+      isBusinessDay: false,
+      reason: "weekend",
+      error: null,
+    };
+  }
+
+  try {
+    const stdout = await runPythonFile(["scripts/check-krx-business-day.py", tradeDate]);
+    const payload = JSON.parse(stdout || "{}");
+    return {
+      available: Boolean(payload.available),
+      isBusinessDay:
+        payload.is_business_day === null || payload.is_business_day === undefined
+          ? null
+          : Boolean(payload.is_business_day),
+      reason: payload.reason ?? "unknown",
+      error: payload.error ?? null,
+    };
+  } catch (error) {
+    return {
+      available: false,
+      isBusinessDay: null,
+      reason: "python_check_failed",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+async function getLatestCollectibleDate(today, lowerBound) {
+  let cursor = today;
+
+  while (cursor >= lowerBound) {
+    const businessDayCheck = await getKrxBusinessDayCheck(cursor);
+    if (!businessDayCheck.available) {
+      return {
+        date: today,
+        businessDayCheck,
+        usedFallback: true,
+      };
+    }
+
+    if (businessDayCheck.isBusinessDay) {
+      return {
+        date: cursor,
+        businessDayCheck,
+        usedFallback: false,
+      };
+    }
+
+    cursor = addDays(cursor, -1);
+  }
+
+  return {
+    date: lowerBound,
+    businessDayCheck: {
+      available: true,
+      isBusinessDay: false,
+      reason: "no_open_day_in_range",
+      error: null,
+    },
+    usedFallback: false,
+  };
+}
+
 async function getLatestStockDate() {
   const pool = new Pool({
     connectionString: requireEnv("DATABASE_URL"),
@@ -89,18 +185,34 @@ async function main() {
   const today = getSeoulToday();
   const latestStockDate = await getLatestStockDate();
   const fromDate = latestStockDate ? addDays(latestStockDate, 1) : today;
+  const collectionWindow = await getLatestCollectibleDate(today, fromDate);
+  const toDate = collectionWindow.date;
 
-  console.log(`[nightly] today=${today} latestStockDate=${latestStockDate ?? "none"} fromDate=${fromDate}`);
+  console.log(
+    `[nightly] today=${today} latestStockDate=${latestStockDate ?? "none"} fromDate=${fromDate} toDate=${toDate} businessDayCheck=${collectionWindow.businessDayCheck.reason}`,
+  );
 
-  if (fromDate <= today) {
-    await runNodeScript(["scripts/run-krx-batch.mjs", "--mode", "backfill", "--from", fromDate, "--to", today]);
+  if (collectionWindow.usedFallback) {
+    console.warn(
+      `[nightly] exchange_calendars business-day check unavailable (${collectionWindow.businessDayCheck.error ?? collectionWindow.businessDayCheck.reason}). Falling back to original target date.`,
+    );
+  }
+
+  if (fromDate <= toDate) {
+    await runNodeScript(["scripts/run-krx-batch.mjs", "--mode", "backfill", "--from", fromDate, "--to", toDate]);
   } else {
-    console.log("[nightly] stock data already up to date. Skipping backfill.");
+    console.log("[nightly] no collectible stock date in range. Skipping backfill.");
   }
 
   await runNodeScript(["scripts/train-baseline-models.mjs"]);
   await runNodeScript(["scripts/evaluate-models.mjs"]);
   await runNodeScript(["scripts/run-predictions.mjs"]);
+  try {
+    await runNodeScript(["scripts/run-stock-weight-simulations.mjs"]);
+  } catch (error) {
+    console.warn("[nightly] stock weight simulation failed");
+    console.warn(error instanceof Error ? error.message : String(error));
+  }
 
   console.log("[nightly] completed");
 }

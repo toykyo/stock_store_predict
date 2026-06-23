@@ -50,6 +50,36 @@ function toNumber(value: unknown) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+const STOCK_FINANCIAL_REASON_FALLBACK_SQL = `
+  coalesce(
+    fa.financial_reason_summary,
+    case
+      when coalesce(fa.financial_judgement, 'unavailable') = 'unavailable' then null
+      when coalesce(fa.low_interest_coverage_flag, 0) = 0
+       and coalesce(fa.high_debt_ratio_flag, 0) = 0
+       and coalesce(fa.low_current_ratio_flag, 0) = 0
+       and coalesce(fa.low_quick_ratio_flag, 0) = 0
+       and coalesce(fa.weak_retained_earnings_flag, 0) = 0
+       and coalesce(fa.long_operating_cycle_flag, 0) = 0
+       and coalesce(fa.financial_judgement, '') = 'pass'
+      then '주요 재무 경고 없음'
+      else concat_ws(', ',
+        case when coalesce(fa.low_interest_coverage_flag, 0) = 1 then '이자보상배율 부족' end,
+        case when coalesce(fa.high_debt_ratio_flag, 0) = 1 then '부채비율 높음' end,
+        case when coalesce(fa.low_current_ratio_flag, 0) = 1 then '유동비율 낮음' end,
+        case when coalesce(fa.low_quick_ratio_flag, 0) = 1 then '당좌비율 낮음' end,
+        case when coalesce(fa.weak_retained_earnings_flag, 0) = 1 then '누적 이익여력 취약' end,
+        case when coalesce(fa.long_operating_cycle_flag, 0) = 1 then '영업주기 장기' end,
+        case
+          when coalesce(fa.financial_judgement, '') in ('review', 'reject')
+           and coalesce(fa.profitability_quality_score, 100) < 45
+          then '수익성 추가 확인 필요'
+        end
+      )
+    end
+  )
+`;
+
 function toFeatureInfluences(metadata: Record<string, unknown>) {
   const featureNames = Array.isArray(metadata.featureNames) ? metadata.featureNames : [];
   const model = metadata.model as { weights?: unknown } | undefined;
@@ -94,8 +124,22 @@ function getCurrentPolicies() {
       scope: "stock" as const,
       policyKey: "stock_selection_mode",
       label: "Stock selection mode",
-      value: "Top sectors only",
-      note: "Stock model is evaluated only inside sectors selected by the sector model.",
+      value: "All financially filtered stocks",
+      note: "Stock model competes across the full financially filtered universe. Sector predictions are now reference-only.",
+    },
+    {
+      scope: "stock" as const,
+      policyKey: "stock_strategy_split",
+      label: "Stock strategy split",
+      value: "Trend / Rebound / Neutral",
+      note: "Latest predictions are stored once, then separated into strategy buckets for independent ranking and monitoring.",
+    },
+    {
+      scope: "stock" as const,
+      policyKey: "stock_financial_rerank",
+      label: "Stock rerank",
+      value: "program_net_buy=0.03, trade_ratio=0.02",
+      note: "Final stock rank uses probability plus split same-day program-trading adjustments.",
     },
     {
       scope: "stock" as const,
@@ -200,6 +244,36 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
     const activeSectorModelVersion = activeModels.find((entry) => entry.modelType === "sector")?.modelVersion ?? null;
     const activeStockModelVersion = activeModels.find((entry) => entry.modelType === "stock")?.modelVersion ?? null;
     const currentPolicies = getCurrentPolicies();
+    const [macroSummaryResult, macroLatestResult] = await Promise.all([
+      client.query(`
+        select
+          count(*)::integer as indicator_rows,
+          count(distinct indicator_key)::integer as distinct_indicators,
+          (select count(*)::integer from macro_event_calendar) as event_rows
+        from macro_indicator_daily
+      `),
+      client.query(`
+        select
+          trade_date,
+          macro_risk_regime,
+          macro_liquidity_regime,
+          usdkrw_return_1d,
+          dxy_return_5d,
+          kr_term_spread_10y_3y,
+          us_term_spread_10y_2y,
+          wti_return_5d,
+          gold_return_5d,
+          copper_return_5d,
+          china_proxy_return_1d,
+          china_proxy_return_5d,
+          sox_return_1d,
+          vix_close,
+          vix_return_1d
+        from macro_feature_daily
+        order by trade_date desc
+        limit 1
+      `),
+    ]);
 
     const latestPredictionResult = await client.query(
       `
@@ -376,8 +450,10 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
 
     const effectiveSelectedSectorCode = requestedSectorCode && topSectors.some((row) => row.sectorCode === requestedSectorCode)
       ? requestedSectorCode
-      : topSectors[0]?.sectorCode ?? null;
-    const effectiveSelectedSectorName = topSectors.find((row) => row.sectorCode === effectiveSelectedSectorCode)?.sectorName ?? null;
+      : null;
+    const effectiveSelectedSectorName = effectiveSelectedSectorCode
+      ? topSectors.find((row) => row.sectorCode === effectiveSelectedSectorCode)?.sectorName ?? null
+      : null;
 
     const stockResult = activeStockModelVersion
       ? await client.query(
@@ -408,19 +484,27 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
             p.sector_name,
             p.probability,
             p.rank,
+            p.strategy_type,
+            p.strategy_rank,
+            p.strategy_reason,
             p.model_version,
+            p.pre_filter_status,
+            p.financial_judgement,
+            p.financial_risk_score,
+            coalesce(p.financial_reason_summary, ${STOCK_FINANCIAL_REASON_FALLBACK_SQL}) as financial_reason_summary,
             prev.rank as previous_rank
           from stock_prediction_daily p
           join latest l on l.prediction_date = p.prediction_date
           join stock_master m on m.ticker = p.ticker
+          left join stock_financial_asof_daily fa
+            on fa.trade_date = p.prediction_date
+           and fa.ticker = p.ticker
           left join previous prev
             on prev.ticker = p.ticker
           where p.model_version = $1
-            and ($2::varchar is null or p.sector_code = $2)
           order by p.rank
-          limit 20
         `,
-        [activeStockModelVersion, effectiveSelectedSectorCode],
+        [activeStockModelVersion],
       )
       : { rows: [] };
 
@@ -543,6 +627,44 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
       evaluated: row.hit_flag !== null,
     }));
 
+    const allTopStocks = stockResult.rows.map((row) => ({
+      predictionDate: toDateText(row.prediction_date),
+      ticker: String(row.ticker),
+      name: String(row.name_kr),
+      sectorName: row.sector_name ? String(row.sector_name) : null,
+      probability: Number(row.probability),
+      rank: Number(row.rank),
+      strategyType: row.strategy_type ? String(row.strategy_type) : null,
+      strategyRank: row.strategy_rank === null ? null : Number(row.strategy_rank),
+      strategyReason: row.strategy_reason ? String(row.strategy_reason) : null,
+      previousRank: row.previous_rank === null ? null : Number(row.previous_rank),
+      modelVersion: String(row.model_version),
+      preFilterStatus: row.pre_filter_status ? String(row.pre_filter_status) : null,
+      financialJudgement: row.financial_judgement ? String(row.financial_judgement) : null,
+      financialRiskScore: toNumber(row.financial_risk_score),
+      financialReasonSummary: row.financial_reason_summary ? String(row.financial_reason_summary) : null,
+    }));
+
+    const trendStocks = allTopStocks
+      .filter((row) => row.strategyType === "trend")
+      .sort((left, right) => (left.strategyRank ?? Number.MAX_SAFE_INTEGER) - (right.strategyRank ?? Number.MAX_SAFE_INTEGER))
+      .slice(0, 10);
+    const reboundStocks = allTopStocks
+      .filter((row) => row.strategyType === "rebound")
+      .sort((left, right) => (left.strategyRank ?? Number.MAX_SAFE_INTEGER) - (right.strategyRank ?? Number.MAX_SAFE_INTEGER))
+      .slice(0, 10);
+    const neutralStocks = allTopStocks
+      .filter((row) => !row.strategyType || row.strategyType === "neutral")
+      .sort((left, right) => (left.strategyRank ?? Number.MAX_SAFE_INTEGER) - (right.strategyRank ?? Number.MAX_SAFE_INTEGER))
+      .slice(0, 5);
+    const stockStrategyCounts = {
+      trend: allTopStocks.filter((row) => row.strategyType === "trend").length,
+      rebound: allTopStocks.filter((row) => row.strategyType === "rebound").length,
+      neutral: allTopStocks.filter((row) => !row.strategyType || row.strategyType === "neutral").length,
+    };
+    const macroSummaryRow = macroSummaryResult.rows[0] ?? {};
+    const macroLatestRow = macroLatestResult.rows[0] ?? {};
+
     return {
       dataStatus: {
         latestStockTradeDate: toDateText(statusRow.latest_stock_trade_date),
@@ -559,16 +681,11 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
       selectedSectorName: effectiveSelectedSectorName,
       currentSectors,
       topSectors,
-      topStocks: stockResult.rows.map((row) => ({
-        predictionDate: toDateText(row.prediction_date),
-        ticker: String(row.ticker),
-        name: String(row.name_kr),
-        sectorName: row.sector_name ? String(row.sector_name) : null,
-        probability: Number(row.probability),
-        rank: Number(row.rank),
-        previousRank: row.previous_rank === null ? null : Number(row.previous_rank),
-        modelVersion: String(row.model_version),
-      })),
+      topStocks: allTopStocks.slice(0, 20),
+      trendStocks,
+      reboundStocks,
+      neutralStocks,
+      stockStrategyCounts,
       performance: performanceResult.rows.map((row) => ({
         predictionDate: toDateText(row.prediction_date),
         entityType: String(row.entity_type),
@@ -591,6 +708,26 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         appliedBy: String(row.applied_by),
         appliedAt: new Date(String(row.applied_at)).toISOString(),
       })),
+      macroStatus: {
+        latestTradeDate: toDateText(macroLatestRow.trade_date),
+        indicatorRows: Number(macroSummaryRow.indicator_rows ?? 0),
+        distinctIndicators: Number(macroSummaryRow.distinct_indicators ?? 0),
+        eventRows: Number(macroSummaryRow.event_rows ?? 0),
+        riskRegime: macroLatestRow.macro_risk_regime ? String(macroLatestRow.macro_risk_regime) : null,
+        liquidityRegime: macroLatestRow.macro_liquidity_regime ? String(macroLatestRow.macro_liquidity_regime) : null,
+        usdkrwReturn1d: toNumber(macroLatestRow.usdkrw_return_1d),
+        dxyReturn5d: toNumber(macroLatestRow.dxy_return_5d),
+        krTermSpread: toNumber(macroLatestRow.kr_term_spread_10y_3y),
+        usTermSpread: toNumber(macroLatestRow.us_term_spread_10y_2y),
+        wtiReturn5d: toNumber(macroLatestRow.wti_return_5d),
+        goldReturn5d: toNumber(macroLatestRow.gold_return_5d),
+        copperReturn5d: toNumber(macroLatestRow.copper_return_5d),
+        chinaProxyReturn1d: toNumber(macroLatestRow.china_proxy_return_1d),
+        chinaProxyReturn5d: toNumber(macroLatestRow.china_proxy_return_5d),
+        soxReturn1d: toNumber(macroLatestRow.sox_return_1d),
+        vixClose: toNumber(macroLatestRow.vix_close),
+        vixReturn1d: toNumber(macroLatestRow.vix_return_1d),
+      },
     };
   } finally {
     client.release();
@@ -821,12 +958,19 @@ export async function getPredictedSectorStocks(sectorCode: string): Promise<Pred
           p.ticker,
           coalesce(m.name_kr, p.ticker) as name_kr,
           p.sector_name,
-          p.rank,
-          p.probability
-        from stock_prediction_daily p
-        join latest_prediction lp on lp.prediction_date = p.prediction_date
-        left join stock_master m on m.ticker = p.ticker
-        where p.model_version = $1
+            p.rank,
+            p.probability,
+            p.pre_filter_status,
+            p.financial_judgement,
+            p.financial_risk_score,
+            coalesce(p.financial_reason_summary, ${STOCK_FINANCIAL_REASON_FALLBACK_SQL}) as financial_reason_summary
+          from stock_prediction_daily p
+          join latest_prediction lp on lp.prediction_date = p.prediction_date
+          left join stock_master m on m.ticker = p.ticker
+          left join stock_financial_asof_daily fa
+            on fa.trade_date = p.prediction_date
+           and fa.ticker = p.ticker
+          where p.model_version = $1
           and p.sector_code = $2
         order by p.rank, p.ticker
         limit 120
@@ -840,8 +984,12 @@ export async function getPredictedSectorStocks(sectorCode: string): Promise<Pred
       name: String(row.name_kr),
       sectorName: row.sector_name ? String(row.sector_name) : null,
       rank: Number(row.rank),
-      probability: Number(row.probability),
-    }));
+        probability: Number(row.probability),
+        preFilterStatus: row.pre_filter_status ? String(row.pre_filter_status) : null,
+        financialJudgement: row.financial_judgement ? String(row.financial_judgement) : null,
+        financialRiskScore: toNumber(row.financial_risk_score),
+        financialReasonSummary: row.financial_reason_summary ? String(row.financial_reason_summary) : null,
+      }));
   } finally {
     client.release();
   }
@@ -1205,6 +1353,292 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
       probabilityBuckets,
       rankDiagnostics,
       weakSectors,
+    };
+  } finally {
+    client.release();
+  }
+}
+
+export async function getStockDetail(ticker: string) {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required for stock detail.");
+  }
+
+  const client = await getPool().connect();
+
+  try {
+    const detailResult = await client.query(
+      `
+        with active_stock_model as (
+          select model_version
+          from model_registry
+          where model_type = 'stock'
+            and status = 'active'
+          order by created_at desc
+          limit 1
+        ),
+        latest_prediction as (
+          select
+            p.*,
+            m.name_kr,
+            m.market,
+            m.market_segment_name,
+            m.kiwoom_market_name,
+            m.kiwoom_state,
+            m.kiwoom_order_warning,
+            m.kiwoom_up_name,
+            m.kiwoom_up_size_name,
+            m.kiwoom_company_class_name
+          from stock_prediction_daily p
+          join active_stock_model a on a.model_version = p.model_version
+          join stock_master m on m.ticker = p.ticker
+          where p.ticker = $1
+          order by p.prediction_date desc
+          limit 1
+        )
+        select
+          lp.prediction_date,
+          lp.ticker,
+          lp.name_kr,
+          lp.market,
+          lp.market_segment_name,
+          lp.kiwoom_market_name,
+          lp.kiwoom_state,
+          lp.kiwoom_order_warning,
+          lp.kiwoom_up_name,
+          lp.kiwoom_up_size_name,
+          lp.kiwoom_company_class_name,
+          lp.sector_code,
+          lp.sector_name,
+          lp.model_version,
+          lp.probability,
+          lp.score,
+          lp.rank,
+          lp.strategy_type,
+          lp.strategy_rank,
+          lp.strategy_reason,
+          lp.pre_filter_status,
+          lp.financial_judgement,
+          lp.financial_risk_score,
+          coalesce(lp.financial_reason_summary, ${STOCK_FINANCIAL_REASON_FALLBACK_SQL}) as financial_reason_summary,
+          s.close_price,
+          s.change_rate,
+          s.trading_value,
+          s.market_cap,
+          s.volume,
+          f.stock_return_1d,
+          f.stock_return_5d,
+          f.stock_return_20d,
+          f.stock_volatility_20d,
+          f.trading_value_ratio_5d,
+          f.market_cap_log,
+          f.stock_turnover_ratio,
+          f.relative_volume_5d,
+          f.relative_volume_20d,
+          f.price_vs_ma20,
+          f.price_vs_ma60,
+          f.price_distance_from_20d_high,
+          f.price_distance_from_60d_high,
+          f.relative_strength_vs_sector_20d,
+          f.stock_rank_in_sector_by_return_5d,
+          f.investor_net_buy_foreign_ratio_1d,
+          f.investor_net_buy_foreign_ratio_5d,
+          f.investor_net_buy_foreign_ratio_20d,
+          f.investor_net_buy_inst_ratio_1d,
+          f.investor_net_buy_inst_ratio_5d,
+          f.investor_net_buy_inst_ratio_20d,
+          f.investor_net_buy_retail_ratio_1d,
+          f.investor_net_buy_retail_ratio_5d,
+          f.investor_net_buy_retail_ratio_20d,
+          f.foreign_ownership_rate,
+          f.foreign_ownership_rate_change_1d,
+          f.foreign_ownership_rate_change_5d,
+          f.short_sale_trade_weight_1d,
+          f.short_sale_trade_weight_change_5d,
+          f.program_net_buy_ratio_1d,
+          f.program_trade_ratio_1d,
+          f.theme_count_10d,
+          f.top_theme_profit_rate_10d,
+          f.total_disclosure_count_1d,
+          f.periodic_disclosure_count_1d,
+          f.major_issue_disclosure_count_1d,
+          f.issuance_disclosure_count_1d,
+          f.equity_disclosure_count_1d,
+          f.other_disclosure_count_1d,
+          f.is_earnings_disclosure_day,
+          f.is_capital_raise_disclosure_day,
+          f.is_order_contract_disclosure_day,
+          f.is_major_corporate_action_day,
+          f.sector_return_1d,
+          f.sector_return_5d,
+          f.sector_breadth_ratio,
+          f.excess_vs_sector_1d,
+          f.excess_vs_sector_5d,
+          f.kospi_return_1d,
+          f.kosdaq_return_1d,
+          f.kosdaq_excess_return_vs_kospi,
+          f.usdkrw_return_1d,
+          f.dxy_close,
+          f.kr_10y_yield,
+          f.kr_3y_yield,
+          f.us_10y_yield,
+          f.us_2y_yield,
+          f.wti_return_5d,
+          f.brent_return_5d,
+          f.nasdaq_return_1d,
+          f.sox_return_1d,
+          f.sp500_return_1d,
+          f.vix_close,
+          f.vix_return_1d,
+          f.is_month_end,
+          f.is_quarter_end,
+          fa.source_statement_type,
+          fa.source_fiscal_year,
+          fa.source_fiscal_quarter,
+          fa.source_report_date,
+          fa.source_disclosed_at,
+          fa.capital_retention_ratio,
+          fa.debt_to_equity_ratio,
+          fa.effective_interest_rate,
+          fa.current_ratio,
+          fa.quick_ratio,
+          fa.interest_coverage_ratio,
+          fa.receivables_turnover,
+          fa.inventory_turnover,
+          fa.operating_cycle_days,
+          fa.asset_turnover,
+          fa.gross_margin,
+          fa.operating_margin,
+          fa.net_margin,
+          fa.roe,
+          fa.book_to_market,
+          fa.earnings_yield,
+          fa.ev_to_ebitda,
+          fa.low_current_ratio_flag,
+          fa.low_quick_ratio_flag,
+          fa.high_debt_ratio_flag,
+          fa.low_interest_coverage_flag,
+          fa.weak_retained_earnings_flag,
+          fa.long_operating_cycle_flag,
+          fa.balance_sheet_quality_score,
+          fa.operating_efficiency_score,
+          fa.profitability_quality_score,
+          fa.valuation_score
+        from latest_prediction lp
+        left join stock_feature_daily f
+          on f.trade_date = lp.prediction_date
+         and f.ticker = lp.ticker
+        left join stock_financial_asof_daily fa
+          on fa.trade_date = lp.prediction_date
+         and fa.ticker = lp.ticker
+        left join stock_daily_snapshot s
+          on s.trade_date = lp.prediction_date
+         and s.ticker = lp.ticker
+      `,
+      [ticker],
+    );
+
+    const detailRow = detailResult.rows[0];
+    if (!detailRow) {
+      return null;
+    }
+
+    const recentPredictionResult = await client.query(
+      `
+        select
+          p.prediction_date,
+          p.rank,
+          p.probability,
+          p.score,
+          p.strategy_type,
+          p.strategy_rank,
+          p.strategy_reason,
+          p.pre_filter_status,
+          p.financial_judgement,
+          p.financial_risk_score,
+          p.financial_reason_summary,
+          e.actual_return_5d,
+          e.actual_excess_return_5d,
+          e.hit_flag
+        from stock_prediction_daily p
+        left join prediction_evaluation_daily e
+          on e.prediction_date = p.prediction_date
+         and e.entity_type = 'stock'
+         and e.entity_key = p.ticker
+         and e.model_version = p.model_version
+        where p.ticker = $1
+        order by p.prediction_date desc
+        limit 12
+      `,
+      [ticker],
+    );
+
+    const chartHistoryResult = await client.query(
+      `
+        select
+          trade_date,
+          open_price,
+          high_price,
+          low_price,
+          close_price,
+          volume,
+          trading_value
+        from stock_daily_snapshot
+        where ticker = $1
+        order by trade_date desc
+        limit 1500
+      `,
+      [ticker],
+    );
+
+    return {
+      predictionDate: toDateText(detailRow.prediction_date),
+      ticker: String(detailRow.ticker),
+      name: String(detailRow.name_kr),
+      market: detailRow.market ? String(detailRow.market) : null,
+      marketSegmentName: detailRow.market_segment_name ? String(detailRow.market_segment_name) : null,
+      sectorCode: detailRow.sector_code ? String(detailRow.sector_code) : null,
+      sectorName: detailRow.sector_name ? String(detailRow.sector_name) : null,
+      modelVersion: String(detailRow.model_version),
+      probability: Number(detailRow.probability),
+      score: toNumber(detailRow.score),
+      rank: Number(detailRow.rank),
+      strategyType: detailRow.strategy_type ? String(detailRow.strategy_type) : null,
+      strategyRank: detailRow.strategy_rank === null ? null : Number(detailRow.strategy_rank),
+      strategyReason: detailRow.strategy_reason ? String(detailRow.strategy_reason) : null,
+      preFilterStatus: detailRow.pre_filter_status ? String(detailRow.pre_filter_status) : null,
+      financialJudgement: detailRow.financial_judgement ? String(detailRow.financial_judgement) : null,
+      financialRiskScore: toNumber(detailRow.financial_risk_score),
+      financialReasonSummary: detailRow.financial_reason_summary ? String(detailRow.financial_reason_summary) : null,
+      featureRow: detailRow,
+      recentPredictions: recentPredictionResult.rows.map((row) => ({
+        predictionDate: toDateText(row.prediction_date),
+        rank: Number(row.rank),
+        probability: Number(row.probability),
+        score: toNumber(row.score),
+        strategyType: row.strategy_type ? String(row.strategy_type) : null,
+        strategyRank: row.strategy_rank === null ? null : Number(row.strategy_rank),
+        strategyReason: row.strategy_reason ? String(row.strategy_reason) : null,
+        preFilterStatus: row.pre_filter_status ? String(row.pre_filter_status) : null,
+        financialJudgement: row.financial_judgement ? String(row.financial_judgement) : null,
+        financialRiskScore: toNumber(row.financial_risk_score),
+        financialReasonSummary: row.financial_reason_summary ? String(row.financial_reason_summary) : null,
+        actualReturn5d: toNumber(row.actual_return_5d),
+        actualExcessReturn5d: toNumber(row.actual_excess_return_5d),
+        hitFlag: row.hit_flag === null ? null : Number(row.hit_flag),
+      })),
+      chartHistory: chartHistoryResult.rows
+        .map((row) => ({
+          tradeDate: toDateText(row.trade_date),
+          openPrice: toNumber(row.open_price),
+          highPrice: toNumber(row.high_price),
+          lowPrice: toNumber(row.low_price),
+          closePrice: toNumber(row.close_price),
+          volume: toNumber(row.volume),
+          tradingValue: toNumber(row.trading_value),
+        }))
+        .filter((row) => row.tradeDate && row.closePrice !== null)
+        .reverse(),
     };
   } finally {
     client.release();

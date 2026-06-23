@@ -1,0 +1,464 @@
+재무 데이터 설계 초안
+
+목적
+- 종목별 재무상태를 예측일 기준으로 일관되게 조회할 수 있게 한다.
+- 치명적 리스크 선필터와 재무판단 후검증에 공통으로 사용한다.
+- look-ahead bias 없이 "예측일 당시 시장이 알 수 있었던 재무"만 사용한다.
+
+
+[1. 전체 구조]
+
+1. raw 수집
+- 소스: DART 공시 기반 재무제표
+- 저장: `stock_financial_statement_raw`
+
+2. 정규화 스냅샷
+- raw 계정과목을 모델/판단 로직이 쓰기 쉬운 컬럼으로 정규화
+- 저장: `stock_financial_snapshot`
+
+3. 비율 계산
+- 부채비율, 유동비율, ROE 등 직접 계산
+- 저장: `stock_financial_ratio_snapshot`
+
+4. 예측일 기준 매핑
+- 예측일마다 사용 가능한 최신 재무 스냅샷을 붙임
+- 저장: `stock_financial_asof_daily`
+
+5. 의사결정 적용
+- 선필터: 치명 리스크 제거
+- 후검증: pass / review / reject
+
+
+[2. 원천 데이터 소스]
+
+기본 원천
+- DART 정기보고서
+  - 사업보고서
+  - 반기보고서
+  - 분기보고서
+
+권장 사용 기준
+- 연결재무 우선
+- 연결이 없으면 별도재무 fallback
+
+필요한 기준일
+- `report_date`: 보고서 기준일
+- `disclosed_at`: 실제 공시일
+- `fiscal_year`
+- `fiscal_quarter`
+
+중요 원칙
+- 예측일 `prediction_date`에 대해
+  - `disclosed_at <= prediction_date`
+  인 재무만 사용
+
+
+[3. 테이블 설계]
+
+3-1. stock_financial_statement_raw
+목적
+- DART 계정과목 원문을 최대한 보존
+
+권장 컬럼
+- `ticker`
+- `corp_code`
+- `report_code`
+- `report_name`
+- `fiscal_year`
+- `fiscal_quarter`
+- `statement_type`
+  - `consolidated`
+  - `separate`
+- `fs_type`
+  - `bs`
+  - `is`
+  - `cf`
+- `report_date`
+- `disclosed_at`
+- `currency`
+- `account_id`
+- `account_name`
+- `account_name_en`
+- `amount_current`
+- `amount_prior`
+- `amount_prior_year`
+- `source_payload_json`
+- `collected_at`
+
+권장 key
+- `(ticker, report_code, statement_type, fs_type, account_id)`
+
+
+3-2. stock_financial_snapshot
+목적
+- 자주 쓰는 핵심 재무 항목을 종목-분기 단위로 정규화
+
+권장 컬럼
+- `ticker`
+- `statement_type`
+- `fiscal_year`
+- `fiscal_quarter`
+- `report_date`
+- `disclosed_at`
+
+재무상태표 계열
+- `assets_total`
+- `liabilities_total`
+- `equity_total`
+- `capital_stock`
+- `capital_surplus`
+- `retained_earnings`
+- `accumulated_oci`
+- `current_assets`
+- `current_liabilities`
+- `quick_assets`
+- `cash_and_equivalents`
+- `accounts_receivable`
+- `inventory`
+- `accounts_payable`
+- `borrowings_total`
+- `short_term_borrowings`
+- `long_term_borrowings`
+
+손익계산서 계열
+- `revenue`
+- `cogs`
+- `gross_profit`
+- `operating_income`
+- `pre_tax_income`
+- `net_income`
+- `interest_expense`
+- `depreciation_amortization`
+
+현금흐름/보조 계산용
+- `operating_cash_flow`
+- `capex`
+- `ebitda`
+
+메타
+- `data_quality_flag`
+- `collected_at`
+
+권장 key
+- `(ticker, statement_type, fiscal_year, fiscal_quarter)`
+
+
+3-3. stock_financial_ratio_snapshot
+목적
+- 판단/모델 입력용 비율을 사전 계산
+
+권장 컬럼
+- `ticker`
+- `statement_type`
+- `fiscal_year`
+- `fiscal_quarter`
+- `report_date`
+- `disclosed_at`
+
+자본구조/안정성
+- `capital_retention_ratio`
+- `capital_surplus_to_borrowings_ratio`
+- `debt_to_equity_ratio`
+- `effective_interest_rate`
+- `current_ratio`
+- `quick_ratio`
+- `interest_coverage_ratio`
+
+회전율/운전자본
+- `payables_turnover`
+- `receivables_turnover`
+- `inventory_turnover`
+- `receivables_days`
+- `inventory_days`
+- `operating_cycle_days`
+- `asset_turnover`
+
+수익성
+- `gross_margin`
+- `operating_margin`
+- `net_margin`
+- `roe`
+
+밸류에이션용 기초값
+- `book_value`
+- `earnings_value`
+- `enterprise_value`
+- `ebitda_value`
+
+메타
+- `data_quality_flag`
+- `collected_at`
+
+권장 key
+- `(ticker, statement_type, fiscal_year, fiscal_quarter)`
+
+
+3-4. stock_financial_asof_daily
+목적
+- 예측일마다 "그날 사용 가능한 최신 재무"를 붙이는 as-of 매핑
+
+권장 컬럼
+- `trade_date`
+- `ticker`
+- `source_statement_type`
+- `source_fiscal_year`
+- `source_fiscal_quarter`
+- `source_report_date`
+- `source_disclosed_at`
+
+ratio snapshot 복사 컬럼
+- `capital_retention_ratio`
+- `debt_to_equity_ratio`
+- `effective_interest_rate`
+- `current_ratio`
+- `quick_ratio`
+- `interest_coverage_ratio`
+- `receivables_turnover`
+- `inventory_turnover`
+- `operating_cycle_days`
+- `asset_turnover`
+- `gross_margin`
+- `operating_margin`
+- `net_margin`
+- `roe`
+
+시가총액 결합 일별 계산
+- `book_to_market`
+- `earnings_yield`
+- `ev_to_ebitda`
+
+판단용 flag
+- `low_current_ratio_flag`
+- `low_quick_ratio_flag`
+- `high_debt_ratio_flag`
+- `low_interest_coverage_flag`
+- `weak_retained_earnings_flag`
+- `long_operating_cycle_flag`
+
+종합 점수
+- `balance_sheet_quality_score`
+- `operating_efficiency_score`
+- `profitability_quality_score`
+- `valuation_score`
+- `financial_risk_score`
+
+최종 판단
+- `pre_filter_status`
+- `financial_judgement`
+
+권장 key
+- `(trade_date, ticker)`
+
+
+[4. DART 계정과목 매핑]
+
+반드시 필요한 1차 항목
+- 자산총계 -> `assets_total`
+- 부채총계 -> `liabilities_total`
+- 자본총계 -> `equity_total`
+- 자본금 -> `capital_stock`
+- 자본잉여금 -> `capital_surplus`
+- 이익잉여금 -> `retained_earnings`
+- 기타포괄손익누계액 -> `accumulated_oci`
+- 유동자산 -> `current_assets`
+- 유동부채 -> `current_liabilities`
+- 당좌자산
+  - 직접 없으면 `current_assets - inventory`
+- 매출액 -> `revenue`
+- 매출원가 -> `cogs`
+- 매출총이익 -> `gross_profit`
+- 영업이익 -> `operating_income`
+- 당기순이익 -> `net_income`
+- 이자비용 -> `interest_expense`
+- 차입금 -> `borrowings_total`
+- 매출채권 -> `accounts_receivable`
+- 재고자산 -> `inventory`
+- 매입채무 -> `accounts_payable`
+- 감가상각비 / 상각비 -> `depreciation_amortization`
+
+보완 항목
+- 현금및현금성자산
+- 단기차입금
+- 장기차입금
+- 영업활동현금흐름
+- 유형자산취득/자본적지출
+
+주의
+- 회사마다 계정명 variation이 큼
+- `account_id` 우선, 없으면 `account_name` alias 매핑 필요
+
+
+[5. 계산식]
+
+1차 직접 ratio
+- `capital_retention_ratio`
+  - `(retained_earnings + accumulated_oci) / nullif(capital_stock + capital_surplus, 0)`
+
+- `capital_surplus_to_borrowings_ratio`
+  - `capital_surplus / nullif(borrowings_total, 0)`
+
+- `debt_to_equity_ratio`
+  - `liabilities_total / nullif(equity_total, 0)`
+
+- `effective_interest_rate`
+  - `interest_expense / nullif(borrowings_total, 0)`
+
+- `current_ratio`
+  - `current_assets / nullif(current_liabilities, 0)`
+
+- `quick_ratio`
+  - `quick_assets / nullif(current_liabilities, 0)`
+
+- `payables_turnover`
+  - `cogs / nullif(accounts_payable, 0)`
+
+- `receivables_turnover`
+  - `revenue / nullif(accounts_receivable, 0)`
+
+- `inventory_turnover`
+  - `cogs / nullif(inventory, 0)`
+
+- `receivables_days`
+  - `365 / nullif(receivables_turnover, 0)`
+
+- `inventory_days`
+  - `365 / nullif(inventory_turnover, 0)`
+
+- `operating_cycle_days`
+  - `receivables_days + inventory_days`
+
+- `asset_turnover`
+  - `revenue / nullif(assets_total, 0)`
+
+- `gross_margin`
+  - `gross_profit / nullif(revenue, 0)`
+
+- `operating_margin`
+  - `operating_income / nullif(revenue, 0)`
+
+- `net_margin`
+  - `net_income / nullif(revenue, 0)`
+
+- `interest_coverage_ratio`
+  - `operating_income / nullif(interest_expense, 0)`
+
+- `roe`
+  - `net_income / nullif(equity_total, 0)`
+
+일별 시총 결합 후 계산
+- `book_to_market`
+  - `equity_total / nullif(market_cap, 0)`
+
+- `earnings_yield`
+  - `net_income / nullif(market_cap, 0)`
+
+- `enterprise_value`
+  - `market_cap + borrowings_total - cash_and_equivalents`
+
+- `ev_to_ebitda`
+  - `enterprise_value / nullif(ebitda, 0)`
+
+
+[6. 선필터 로직]
+
+목적
+- 치명적 재무 리스크만 먼저 제거
+
+초기 권장 규칙
+- `current_ratio < 1` -> reject
+- `quick_ratio < 1` -> reject
+- `interest_coverage_ratio < 1` -> reject
+- `equity_total <= 0` -> reject
+- `capital_retention_ratio < 0` -> reject
+
+업종 상대 기준으로 볼 항목
+- `debt_to_equity_ratio`
+- `operating_cycle_days`
+
+초기 출력
+- `pre_filter_status`
+  - `pass`
+  - `reject`
+- `pre_filter_reasons`
+
+
+[7. 후검증 로직]
+
+목적
+- 모델이 뽑은 후보가 재무적으로 합당한지 최종 판단
+
+초기 분류
+- `pass`
+  - 선필터 통과
+  - 수익성/효율성/밸류 점수 양호
+
+- `review`
+  - 선필터는 통과
+  - 하지만 일부 지표가 업종 평균 대비 약함
+
+- `reject`
+  - 선필터 탈락 또는 조합 리스크 과다
+
+초기 사용 항목
+- `roe`
+- `operating_margin`
+- `net_margin`
+- `book_to_market`
+- `earnings_yield`
+- `debt_to_equity_ratio`
+- `current_ratio`
+- `quick_ratio`
+- `interest_coverage_ratio`
+
+
+[8. look-ahead bias 방지]
+
+원칙
+- 예측일에 아직 공시되지 않은 분기 재무는 사용 금지
+
+적용 규칙
+- `stock_financial_asof_daily` 생성 시
+  - 같은 `ticker`
+  - `disclosed_at <= trade_date`
+  - 가장 최근 `disclosed_at`
+  인 snapshot만 선택
+
+권장 구현
+- SQL window function으로 `row_number() over (partition by trade_date, ticker order by disclosed_at desc)` 사용
+
+
+[9. 구현 우선순위]
+
+1차
+- `stock_financial_statement_raw`
+- `stock_financial_snapshot`
+- `stock_financial_ratio_snapshot`
+- `stock_financial_asof_daily`
+
+2차
+- 선필터 컬럼
+- 후검증 판단 컬럼
+
+3차
+- 일부 ratio를 `stock_feature_daily`에 직접 넣을지 검토
+
+
+[10. 지금 바로 필요한 작업]
+
+1. DART 재무제표 API 또는 현재 repo 내 사용 가능한 재무 수집 경로 확인
+2. 1차 계정과목 alias 매핑표 작성
+3. 위 4개 테이블 스키마 생성
+4. 분기 재무 1종목 샘플 적재
+5. ratio 계산 검증
+6. as-of 매핑 검증
+7. 선필터/후검증 출력 포맷 정의
+
+
+[11. 현재 판단]
+
+후순위 유지
+- 각 sector/종목별 개별 특화 변수 확장
+
+우선 구현 대상으로 적합
+- 재무 스냅샷/ratio/as-of 구조
+- 선필터 + 모델 + 후검증 3단계 의사결정 구조

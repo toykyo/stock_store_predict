@@ -76,6 +76,42 @@ export async function upsertStockMasterRows(client, rows) {
   }
 }
 
+export async function upsertStockMasterKiwoomMetadataRows(client, rows) {
+  for (const row of rows) {
+    await client.query(
+      `
+        update stock_master
+        set market = coalesce($2, market),
+            name_kr = coalesce($3, name_kr),
+            sector_code = $4,
+            sector_name = $5,
+            kiwoom_market_name = $6,
+            kiwoom_state = $7,
+            kiwoom_order_warning = $8,
+            kiwoom_up_name = $9,
+            kiwoom_up_size_name = $10,
+            kiwoom_company_class_name = $11,
+            kiwoom_meta_collected_at = current_timestamp,
+            updated_at = current_timestamp
+        where ticker = $1
+      `,
+      [
+        row.ticker,
+        row.market ?? null,
+        row.name_kr ?? null,
+        row.sector_code ?? null,
+        row.sector_name ?? null,
+        row.kiwoom_market_name ?? null,
+        row.kiwoom_state ?? null,
+        row.kiwoom_order_warning ?? null,
+        row.kiwoom_up_name ?? null,
+        row.kiwoom_up_size_name ?? null,
+        row.kiwoom_company_class_name ?? null,
+      ],
+    );
+  }
+}
+
 export async function upsertStockDailySnapshotRows(client, rows) {
   for (const row of rows) {
     await client.query(
@@ -83,12 +119,16 @@ export async function upsertStockDailySnapshotRows(client, rows) {
         insert into stock_daily_snapshot (
           trade_date, ticker, market, name_kr, market_segment_name, open_price, high_price,
           low_price, close_price, change_price, change_rate, volume, trading_value,
-          market_cap, shares_outstanding, collected_at
+          market_cap, shares_outstanding, foreign_ownership_rate,
+          investor_net_buy_foreign, investor_net_buy_inst, investor_net_buy_retail,
+          collected_at
         )
         values (
           $1, $2, $3, $4, $5, $6, $7,
           $8, $9, $10, $11, $12, $13,
-          $14, $15, $16
+          $14, $15, $16,
+          $17, $18, $19,
+          $20
         )
         on conflict (trade_date, ticker) do update
         set market = excluded.market,
@@ -104,6 +144,10 @@ export async function upsertStockDailySnapshotRows(client, rows) {
             trading_value = excluded.trading_value,
             market_cap = excluded.market_cap,
             shares_outstanding = excluded.shares_outstanding,
+            foreign_ownership_rate = excluded.foreign_ownership_rate,
+            investor_net_buy_foreign = excluded.investor_net_buy_foreign,
+            investor_net_buy_inst = excluded.investor_net_buy_inst,
+            investor_net_buy_retail = excluded.investor_net_buy_retail,
             collected_at = excluded.collected_at
       `,
       [
@@ -122,6 +166,10 @@ export async function upsertStockDailySnapshotRows(client, rows) {
         row.trading_value,
         row.market_cap,
         row.shares_outstanding,
+        row.foreign_ownership_rate ?? null,
+        row.investor_net_buy_foreign ?? null,
+        row.investor_net_buy_inst ?? null,
+        row.investor_net_buy_retail ?? null,
         row.collected_at,
       ],
     );

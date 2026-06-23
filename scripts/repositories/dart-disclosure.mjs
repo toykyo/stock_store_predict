@@ -132,3 +132,57 @@ export async function rebuildStockDisclosureDaily(client) {
     group by filed_date, ticker
   `);
 }
+
+export async function getFinancialDisclosureCandidates(client, tradeDate) {
+  const { rows } = await client.query(
+    `
+      select distinct on (e.ticker, e.report_name, e.filed_date)
+        e.ticker,
+        e.corp_code,
+        e.corp_name,
+        e.report_name,
+        e.filed_date
+      from dart_disclosure_event e
+      where e.filed_date = $1
+        and e.ticker is not null
+        and e.ticker <> ''
+        and e.disclosure_type_code = 'A'
+        and (
+          e.report_name like '%사업보고서%' or
+          e.report_name like '%반기보고서%' or
+          e.report_name like '%분기보고서%'
+        )
+      order by e.ticker, e.report_name, e.filed_date, e.receipt_no desc
+    `,
+    [tradeDate],
+  );
+
+  return rows;
+}
+
+export async function getFinancialDisclosureCandidatesInRange(client, fromDate, toDate) {
+  const { rows } = await client.query(
+    `
+      select distinct on (e.filed_date, e.ticker, e.report_name)
+        e.ticker,
+        e.corp_code,
+        e.corp_name,
+        e.report_name,
+        e.filed_date
+      from dart_disclosure_event e
+      where e.filed_date between $1 and $2
+        and e.ticker is not null
+        and e.ticker <> ''
+        and e.disclosure_type_code = 'A'
+        and (
+          e.report_name like '%사업보고서%' or
+          e.report_name like '%반기보고서%' or
+          e.report_name like '%분기보고서%'
+        )
+      order by e.filed_date, e.ticker, e.report_name, e.receipt_no desc
+    `,
+    [fromDate, toDate],
+  );
+
+  return rows;
+}

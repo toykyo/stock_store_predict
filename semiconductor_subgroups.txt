@@ -1,0 +1,119 @@
+반도체 세부군 정의
+
+목적
+- 업종(`ka10100.upName`)과 테마만으로는 반도체 종목을 정확히 분류하기 어렵다.
+- 따라서 반도체 관련 종목은 별도의 분석용 세부군(subgroup)으로 나눈다.
+- 이 세부군은 "어떤 변수에 민감한 종목인가"를 기준으로 한다.
+
+분류 원칙
+1. 업종: 기본 분류
+   - 예: 전기/전자, 기계/장비, 화학
+2. 테마: 시장 스토리 보정
+   - 예: 반도체, AI반도체, HBM, 후공정
+3. 세부군: 분석/모델용 분류
+   - 예: memory, equipment, material, test_component
+4. 최종 판정
+   - strict: 업종/사업모델 기준으로 반도체 직접 밸류체인으로 확정
+   - candidate: 테마/연관 매출/고객사 기준으로 반도체 영향권에 있는 후보
+   - manual_override: 사람이 강제 지정
+
+
+[1. 세부군 정의]
+
+| subgroup | 의미 | 주요 민감 변수 |
+|---|---|---|
+| memory | 메모리 제조사, 메모리 노출도가 큰 종목 | DRAM, NAND, HBM, 수출, 환율, SOX, NVIDIA |
+| foundry_logic | 비메모리/파운드리/팹리스/디스플레이 IC | TSMC, 설계 수요, 스마트폰/가전 수요, 환율, NASDAQ |
+| equipment_frontend | 전공정 장비 | Fab CAPEX, Foundry utilization, 메모리 증설, AI 서버 투자 |
+| equipment_backend | 후공정/패키징/본딩 장비 | HBM CAPEX, Advanced packaging, AI 서버 수요 |
+| material | 웨이퍼/식각/가스/케미컬/소재 | 웨이퍼 투입, 케미컬 스프레드, 메모리 가동률, 반도체 수출 |
+| parts_component | 기판/패키지/부품/소모품 | 패키징 수요, 후공정 가동률, 메모리 출하 |
+| test_component | 테스트 소켓/검사/계측 | 테스트 수요, OSAT 가동률, 신제품 출하 사이클 |
+| osat_package | 외주 패키징/테스트 | 패키징 물량, 후공정 수요, 모바일/서버 출하 |
+
+
+[2. 세부군별 1차 핵심 변수]
+
+| subgroup | 1차 우선 변수 |
+|---|---|
+| memory | dram_spot_price, dram_contract_price, nand_spot_price, hbm_supply_tightness_proxy, kr_semiconductor_export_yoy, usdkrw_return_5d, sox_return_5d, nvidia_return_5d |
+| foundry_logic | tsmc_return_5d, nasdaq_return_5d, smartphone_demand_proxy, pc_demand_proxy, usdkrw_return_5d |
+| equipment_frontend | fab_capex_signal, foundry_utilization_signal, memory_capex_signal, ai_capex, asml_return_5d |
+| equipment_backend | advanced_packaging_demand_proxy, hbm_capex_signal, ai_server_demand_proxy, micron_return_5d |
+| material | wafer_input_signal, specialty_gas_signal, chemical_material_spread, memory_utilization_proxy |
+| parts_component | backend_packaging_demand_proxy, substrate_demand_proxy, server_shipments_proxy |
+| test_component | test_socket_demand_proxy, osat_utilization_proxy, mobile_launch_cycle, server_cpu_gpu_launch |
+| osat_package | packaging_volume_proxy, backend_utilization_proxy, smartphone_export_proxy |
+
+
+[3. strict 반도체 세부군 예시]
+
+| ticker | 종목명 | 세부군 | 판정 |
+|---|---|---|---|
+| 005930 | 삼성전자 | memory | strict |
+| 000660 | SK하이닉스 | memory | strict |
+| 000990 | DB하이텍 | foundry_logic | strict |
+| 108320 | LX세미콘 | foundry_logic | strict |
+| 042700 | 한미반도체 | equipment_backend | strict |
+| 036930 | 주성엔지니어링 | equipment_frontend | strict |
+| 084370 | 유진테크 | equipment_frontend | strict |
+| 095610 | 테스 | equipment_frontend | strict |
+| 039030 | 이오테크닉스 | equipment_backend | strict |
+| 031980 | 피에스케이홀딩스 | equipment_frontend | strict |
+| 005290 | 동진쎄미켐 | material | strict |
+| 102710 | 이엔에프테크놀로지 | material | strict |
+| 104830 | 원익머트리얼즈 | material | strict |
+| 074600 | 원익QnC | material | strict |
+| 067310 | 하나마이크론 | osat_package | strict |
+| 036540 | SFA반도체 | osat_package | strict |
+| 061970 | LB세미콘 | osat_package | strict |
+| 098120 | 마이크로컨텍솔 | test_component | strict |
+| 000815 | 리노공업 | test_component | strict |
+
+주의
+- `리노공업` ticker는 DB에서 실제 코드 확인 후 override 필요
+- 일부 종목은 현재 DB sector/theme 기준으로 자동 판정이 안 될 수 있음
+
+
+[4. candidate 반도체 세부군 예시]
+
+| ticker | 종목명 | 이유 |
+|---|---|---|
+| 012330 | 현대모비스 | 차량용 반도체 수요 영향은 있으나 반도체 직접 밸류체인 아님 |
+| 008060 | 대덕 | PCB/패키지 기판 연관 가능성 있으나 현재 금융 분류면 재검토 필요 |
+| 060980 | HL홀딩스 | 자동차 연관은 있으나 반도체 직접군으로 보기 어려움 |
+| 073570 | 리튬포어스 | 현재 규칙상 오검출 가능성 큼 |
+| 036710 | 심텍홀딩스 | 홀딩스 구조로 직접 사업 노출 재확인 필요 |
+| 036830 | 솔브레인홀딩스 | 홀딩스/자회사 구조로 직접 노출도 재확인 필요 |
+
+
+[5. 현재 규칙의 문제]
+
+- sector 키워드만으로는 장비/소재/테스트를 놓치거나 과검출할 수 있다.
+- theme 키워드를 섞으면 false positive가 증가한다.
+- 따라서 반도체는 아래 3단계로 관리해야 한다.
+  1. strict subgroup
+  2. candidate subgroup
+  3. manual override
+
+
+[6. 다음 구현 권장]
+
+1. `semiconductor_strict`
+   - 직접 밸류체인 종목만
+2. `semiconductor_candidate`
+   - 간접 영향 종목
+3. `stock_subgroup_override`
+   - ticker 단위 강제 지정 테이블
+4. `stock_trait_profile_daily`
+   - `subgroup_key`
+   - `subgroup_confidence`
+   - `matched_by_sector/theme/override`
+   추가
+
+
+[7. 우선 적용 추천]
+
+- 1차는 strict만 모델 변수 반영 대상으로 사용
+- candidate는 모니터링/검토용으로만 사용
+- manual override 없이 자동화만으로는 반도체 분류 정확도가 낮음

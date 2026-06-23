@@ -99,6 +99,13 @@ function mapStockDailyRows(payload, tradeDate) {
     trading_value: toNumber(item.ACC_TRDVAL),
     market_cap: toNumber(item.MKTCAP),
     shares_outstanding: toNumber(item.LIST_SHRS),
+    // The current KRX Open API stock-daily payload does not expose stock-level
+    // investor net buy or foreign ownership fields. Leave them null until an
+    // additional official source is connected.
+    foreign_ownership_rate: null,
+    investor_net_buy_foreign: null,
+    investor_net_buy_inst: null,
+    investor_net_buy_retail: null,
     collected_at: new Date().toISOString(),
   })).filter((row) => row.ticker && row.close_price !== null);
 }

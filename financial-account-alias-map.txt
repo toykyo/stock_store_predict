@@ -1,0 +1,315 @@
+DART 재무 계정과목 alias 매핑표
+
+목적
+- DART 재무제표 원문 계정명을 내부 표준 컬럼으로 매핑한다.
+- 연결/별도, IFRS/회사별 표현 차이를 흡수한다.
+- 1차 구현은 "치명 리스크 선필터 + 재무 후검증"에 필요한 최소 계정부터 시작한다.
+
+원칙
+- `account_id`가 안정적으로 제공되면 `account_id`를 우선 사용
+- `account_id`가 불안정하거나 비어 있으면 `account_name` alias로 fallback
+- 연결재무 우선, 연결이 없으면 별도재무 사용
+- 분기 누적/당기 구분은 API 응답 구조에 따라 정규화 필요
+
+
+[1. 1차 필수 표준 컬럼]
+
+| 내부 컬럼 | 의미 | 우선순위 |
+|---|---|---|
+| `assets_total` | 자산총계 | MUST |
+| `liabilities_total` | 부채총계 | MUST |
+| `equity_total` | 자본총계 | MUST |
+| `capital_stock` | 자본금 | MUST |
+| `capital_surplus` | 자본잉여금 | MUST |
+| `retained_earnings` | 이익잉여금 | MUST |
+| `accumulated_oci` | 기타포괄손익누계액 | SHOULD |
+| `current_assets` | 유동자산 | MUST |
+| `current_liabilities` | 유동부채 | MUST |
+| `quick_assets` | 당좌자산 | SHOULD |
+| `cash_and_equivalents` | 현금및현금성자산 | SHOULD |
+| `accounts_receivable` | 매출채권 | MUST |
+| `inventory` | 재고자산 | MUST |
+| `accounts_payable` | 매입채무 | SHOULD |
+| `borrowings_total` | 차입금 총계 | MUST |
+| `short_term_borrowings` | 단기차입금 | COULD |
+| `long_term_borrowings` | 장기차입금 | COULD |
+| `revenue` | 매출액 | MUST |
+| `cogs` | 매출원가 | MUST |
+| `gross_profit` | 매출총이익 | SHOULD |
+| `operating_income` | 영업이익 | MUST |
+| `pre_tax_income` | 법인세차감전순이익 | COULD |
+| `net_income` | 당기순이익 | MUST |
+| `interest_expense` | 이자비용 | MUST |
+| `depreciation_amortization` | 감가상각비+무형자산상각비 | COULD |
+| `operating_cash_flow` | 영업활동현금흐름 | COULD |
+| `capex` | 자본적지출 | COULD |
+| `ebitda` | EBITDA | COULD |
+
+
+[2. 계정 alias 매핑]
+
+2-1. 재무상태표
+
+`assets_total`
+- 자산총계
+- 총자산
+- 자산 합계
+
+`liabilities_total`
+- 부채총계
+- 총부채
+- 부채 합계
+
+`equity_total`
+- 자본총계
+- 자본총액
+- 총자본
+- 자본 합계
+- 지배기업 소유주지분
+주의
+- 연결재무에서 `지배기업 소유주지분`과 `자본총계`가 함께 있으면 `자본총계` 우선
+
+`capital_stock`
+- 자본금
+- 보통주자본금
+- 납입자본금
+
+`capital_surplus`
+- 자본잉여금
+- 주식발행초과금
+- 주식발행초과금및기타자본잉여금
+- 기타자본잉여금
+
+`retained_earnings`
+- 이익잉여금
+- 결손금
+- 이익잉여금(결손금)
+- 이익잉여금(누적결손금)
+주의
+- `결손금`만 있는 경우 부호 처리 필요
+
+`accumulated_oci`
+- 기타포괄손익누계액
+- 기타포괄손익누계액(손실)
+- 기타자본구성요소
+주의
+- 기업에 따라 `기타자본구성요소`로만 오는 경우가 있음
+
+`current_assets`
+- 유동자산
+- 유동자산 합계
+
+`current_liabilities`
+- 유동부채
+- 유동부채 합계
+
+`quick_assets`
+- 당좌자산
+fallback
+- 직접 계정이 없으면 `current_assets - inventory`
+
+`cash_and_equivalents`
+- 현금및현금성자산
+- 현금성자산
+- 현금 및 현금성자산
+
+`accounts_receivable`
+- 매출채권
+- 매출채권및기타채권
+- 매출채권및기타유동채권
+- 외상매출금
+
+`inventory`
+- 재고자산
+- 상품및제품
+- 재공품및원재료
+주의
+- 단일 `재고자산`이 가장 우선
+
+`accounts_payable`
+- 매입채무
+- 매입채무및기타채무
+- 외상매입금
+
+`borrowings_total`
+- 차입금
+- 단기차입금및장기차입금
+- 이자발생부채
+- 금융부채(차입성)
+- 사채및차입금
+fallback 조합
+- `short_term_borrowings + long_term_borrowings + current_portion_long_term_borrowings + bonds_payable`
+
+`short_term_borrowings`
+- 단기차입금
+- 유동성장기차입금
+- 유동성사채
+
+`long_term_borrowings`
+- 장기차입금
+- 사채
+- 비유동차입금
+
+
+2-2. 손익계산서
+
+`revenue`
+- 매출액
+- 영업수익
+- 수익(매출액)
+- 순매출액
+
+`cogs`
+- 매출원가
+- 영업비용 중 매출원가
+- 제품매출원가
+
+`gross_profit`
+- 매출총이익
+- 매출총손익
+fallback
+- 없으면 `revenue - cogs`
+
+`operating_income`
+- 영업이익
+- 영업손익
+- 영업이익(손실)
+
+`pre_tax_income`
+- 법인세비용차감전순이익
+- 법인세차감전순이익
+- 세전순이익
+
+`net_income`
+- 당기순이익
+- 당기순이익(손실)
+- 분기순이익
+- 반기순이익
+- 지배기업소유주지분순이익
+주의
+- 연결재무에서는 `지배기업소유주지분순이익`과 `당기순이익` 중 선택 기준 필요
+- 투자 판단용으로는 `지배기업소유주지분순이익` 우선 고려 가능
+
+`interest_expense`
+- 이자비용
+- 금융비용 중 이자비용
+- 지급이자
+- 이자비용및기타금융비용
+주의
+- 다른 금융비용과 합쳐진 경우 분리 필요
+
+`depreciation_amortization`
+- 감가상각비
+- 무형자산상각비
+- 감가상각비및무형자산상각비
+- 감가상각비와상각비
+계산
+- 둘이 separate로 있으면 합산
+
+
+2-3. 현금흐름표
+
+`operating_cash_flow`
+- 영업활동으로인한현금흐름
+- 영업활동현금흐름
+- 영업활동순현금흐름
+
+`capex`
+- 유형자산의취득
+- 무형자산의취득
+- 유무형자산취득
+계산
+- 절대값 합산 방식 정의 필요
+
+
+[3. 계산형 항목]
+
+`ebitda`
+우선순위
+1. API/공시에서 EBITDA 직접 제공 시 사용
+2. 없으면 계산
+계산식
+- `operating_income + depreciation_amortization`
+주의
+- 엄밀한 EBITDA는 비영업/기타 조정이 더 필요할 수 있으나 1차는 위 방식으로 시작
+
+`quick_assets`
+우선순위
+1. 직접 계정 사용
+2. 없으면 `current_assets - inventory`
+
+`borrowings_total`
+우선순위
+1. 직접 계정 사용
+2. 세부 차입 항목 합산
+
+
+[4. 1차 선필터/후검증에 직접 연결될 표준 컬럼]
+
+선필터 핵심
+- `equity_total`
+- `current_assets`
+- `current_liabilities`
+- `quick_assets`
+- `operating_income`
+- `interest_expense`
+- `retained_earnings`
+- `capital_stock`
+- `capital_surplus`
+- `liabilities_total`
+
+후검증 핵심
+- `revenue`
+- `cogs`
+- `gross_profit`
+- `operating_income`
+- `net_income`
+- `assets_total`
+- `accounts_receivable`
+- `inventory`
+- `accounts_payable`
+- `borrowings_total`
+- `cash_and_equivalents`
+- `depreciation_amortization`
+
+
+[5. 매핑 우선순위 규칙]
+
+1. `account_id` exact match
+2. `account_name` normalized exact match
+3. alias dictionary match
+4. 계산 fallback
+
+권장 normalize 규칙
+- 공백 제거
+- 괄호 표현 통일
+- `손실` 포함 항목 부호 처리
+- 특수문자 제거
+
+
+[6. 구현 시 주의]
+
+- 연결/별도 중복
+  - 연결 우선, 없으면 별도
+
+- 기간성 항목과 시점성 항목 구분
+  - 시점성: 자산, 부채, 자본, 재고, 채권, 채무
+  - 기간성: 매출, 영업이익, 순이익, 이자비용
+
+- 분기 누적 vs 분기 단독값
+  - DART 응답이 누적일 수 있어 분기 단독값으로 변환 필요
+
+- 공시일 기준 적용
+  - 예측일에 아직 공시되지 않은 값은 절대 사용 금지
+
+- 음수 처리
+  - 결손금, 손실, 마이너스 cash flow 등은 부호 보존
+
+
+[7. 다음 단계]
+
+1. `stock_financial_statement_raw` 스키마 추가
+2. alias dictionary를 코드 상수로 구현
+3. 1종목 샘플 DART 재무제표 수집
+4. `stock_financial_snapshot` 변환 검증
+5. ratio 계산 검증

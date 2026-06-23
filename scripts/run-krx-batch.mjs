@@ -1,24 +1,64 @@
 import { BATCH_STEPS, SOURCE_MAP } from "./batch-config.mjs";
 import { insertBatchRun, insertBatchStep } from "./batch-log.mjs";
+import { execFile } from "node:child_process";
 import { collectDartDisclosureEvents } from "./collectors/dart.mjs";
+import {
+  collectDartFinancialStatementRaw,
+  inferFinancialReportRequest,
+} from "./collectors/dart-financial.mjs";
+import { collectAlphaVantageChinaProxy } from "./collectors/alpha-vantage.mjs";
 import { collectEcosFactors } from "./collectors/ecos.mjs";
 import { collectFredFactors } from "./collectors/fred.mjs";
+import {
+  collectYahooCopperFactors,
+  collectYahooGoldFactors,
+  collectYahooSemiconductorPeerFactors,
+} from "./collectors/yahoo-finance.mjs";
+import {
+  collectKiwoomForeignOwnership,
+  collectKiwoomInvestorFlowRanks,
+  collectKiwoomProgramTrading,
+  collectKiwoomShortSale,
+  collectKiwoomStockInfo,
+  collectKiwoomThemes,
+} from "./collectors/kiwoom.mjs";
 import { collectMarketFactors, collectStockDailySnapshot, collectStockMaster } from "./collectors/krx.mjs";
 import { closePool, withClient } from "./lib/db.mjs";
-import { getIndustryClassificationStatus } from "./repositories/industry-classification.mjs";
+import {
+  getIndustryClassificationStatus,
+  upsertIndustryClassificationRows,
+} from "./repositories/industry-classification.mjs";
 import { getEnv } from "./lib/env.mjs";
 import { writeArtifact } from "./lib/files.mjs";
 import { sleep } from "./lib/http.mjs";
 import {
+  getFinancialDisclosureCandidates,
   rebuildStockDisclosureDaily,
   upsertDartCorpCodeRows,
   upsertDartDisclosureEventRows,
 } from "./repositories/dart-disclosure.mjs";
 import {
+  getStockFinancialRefreshCounts,
+  rebuildStockFinancialAsofDaily,
+  rebuildStockFinancialRatioSnapshots,
+  rebuildStockFinancialSnapshots,
+  upsertStockFinancialStatementRawRows,
+} from "./repositories/dart-financial.mjs";
+import {
+  upsertStockForeignOwnershipRows,
+  upsertStockInvestorFlowRankRows,
+  upsertStockProgramTradingRows,
+  upsertStockShortSaleRows,
+  upsertThemeComponentRows,
+  upsertThemeGroupRows,
+} from "./repositories/kiwoom-raw.mjs";
+import {
   upsertMarketDailyFactors,
   upsertStockDailySnapshotRows,
+  upsertStockMasterKiwoomMetadataRows,
   upsertStockMasterRows,
 } from "./repositories/market-daily-factors.mjs";
+import { getMacroLayerStatus, refreshMacroLayer } from "./repositories/macro-indicators.mjs";
 import {
   getActiveModels,
   getLatestPredictionFeatureRows,
@@ -28,6 +68,7 @@ import {
   replaceSectorPredictions,
   replaceStockPredictions,
 } from "./repositories/prediction-pipeline.mjs";
+import { rebuildStockTraitProfiles } from "./repositories/stock-traits.mjs";
 import { predictProbability } from "./lib/logistic-regression.mjs";
 
 const STOCK_PREDICTION_TOP_SECTOR_COUNT = 5;
@@ -83,6 +124,70 @@ function isWeekend(dateText) {
   return day === 0 || day === 6;
 }
 
+const businessDayCheckCache = new Map();
+
+function runPythonFile(args) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      getEnv("PYTHON_EXECUTABLE", "python"),
+      args,
+      {
+        cwd: process.cwd(),
+        env: process.env,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(stderr?.trim() || error.message));
+          return;
+        }
+
+        resolve(String(stdout ?? "").trim());
+      },
+    );
+  });
+}
+
+async function getKrxBusinessDayCheck(tradeDate) {
+  if (businessDayCheckCache.has(tradeDate)) {
+    return businessDayCheckCache.get(tradeDate);
+  }
+
+  const promise = (async () => {
+    if (isWeekend(tradeDate)) {
+      return {
+        available: true,
+        isBusinessDay: false,
+        reason: "weekend",
+      };
+    }
+
+    try {
+      const stdout = await runPythonFile(["scripts/check-krx-business-day.py", tradeDate]);
+      const payload = JSON.parse(stdout || "{}");
+      return {
+        available: Boolean(payload.available),
+        isBusinessDay:
+          payload.is_business_day === null || payload.is_business_day === undefined
+            ? null
+            : Boolean(payload.is_business_day),
+        reason: payload.reason ?? "unknown",
+        error: payload.error ?? null,
+      };
+    } catch (error) {
+      return {
+        available: false,
+        isBusinessDay: null,
+        reason: "python_check_failed",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  })();
+
+  businessDayCheckCache.set(tradeDate, promise);
+  return promise;
+}
+
 const CRITICAL_EMPTY_STEPS = new Set([
   "sync_stock_master",
   "load_market_daily_factors",
@@ -132,6 +237,34 @@ function buildRunTargets(args) {
   return [args.date];
 }
 
+function getOptionalPositiveIntegerEnv(name) {
+  const configured = Number(getEnv(name, ""));
+  return Number.isFinite(configured) && configured > 0 ? configured : null;
+}
+
+function getIndustryClassificationRefreshDays() {
+  const configured = Number(getEnv("KIWOOM_STOCK_INFO_REFRESH_DAYS", "30"));
+  return Number.isFinite(configured) && configured > 0 ? configured : 30;
+}
+
+function buildKiwoomCollectionOptions(mode) {
+  if (mode !== "backfill") {
+    return {
+      stockInfoTickerLimit: null,
+      foreignOwnershipTickerLimit: null,
+      shortSaleTickerLimit: null,
+      themeGroupLimit: null,
+    };
+  }
+
+  return {
+    stockInfoTickerLimit: getOptionalPositiveIntegerEnv("KIWOOM_STOCK_INFO_TICKER_LIMIT"),
+    foreignOwnershipTickerLimit: getOptionalPositiveIntegerEnv("KIWOOM_FOREIGN_OWNERSHIP_TICKER_LIMIT"),
+    shortSaleTickerLimit: getOptionalPositiveIntegerEnv("KIWOOM_SHORT_SALE_TICKER_LIMIT"),
+    themeGroupLimit: getOptionalPositiveIntegerEnv("KIWOOM_THEME_GROUP_LIMIT"),
+  };
+}
+
 function createStepLog(step, order, tradeDate) {
   return {
     step_name: step.name,
@@ -158,6 +291,95 @@ function mergeRows(...rows) {
 
     return accumulator;
   }, {});
+}
+
+function truncateText(value, maxLength = 900) {
+  const text = String(value ?? "");
+  if (text.length <= maxLength) {
+    return text;
+  }
+
+  return `${text.slice(0, Math.max(0, maxLength - 3))}...`;
+}
+
+function normalizeSingleLine(value) {
+  return String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatStepNotes(stepName, status, notes, detail = null) {
+  const parts = [`[${String(status ?? "unknown").toUpperCase()}] ${stepName}`];
+  const normalizedNotes = normalizeSingleLine(notes);
+  if (normalizedNotes) {
+    parts.push(normalizedNotes);
+  }
+
+  if (detail) {
+    parts.push(normalizeSingleLine(detail));
+  }
+
+  return truncateText(parts.join(" | "));
+}
+
+function summarizeError(error) {
+  if (error instanceof Error) {
+    const stack = error.stack
+      ? error.stack
+          .split("\n")
+          .slice(0, 4)
+          .map((line) => line.trim())
+          .join(" <- ")
+      : "";
+    return formatStepNotes("batch_step", "failed", error.message, stack || null);
+  }
+
+  return formatStepNotes("batch_step", "failed", String(error));
+}
+
+function buildStepStatusCounts(steps) {
+  return steps.reduce((accumulator, step) => {
+    accumulator[step.status] = (accumulator[step.status] ?? 0) + 1;
+    return accumulator;
+  }, {});
+}
+
+function buildTargetSummary(target) {
+  if (target.skipped) {
+    return `skipped | reason=${target.reason ?? "n/a"}`;
+  }
+
+  const counts = buildStepStatusCounts(target.steps);
+  const countText = Object.entries(counts)
+    .map(([status, count]) => `${status}=${count}`)
+    .join(", ");
+  const issueText = target.steps
+    .filter((step) => ["failed", "warning", "blocked"].includes(step.status))
+    .map((step) => `${step.step_name}:${step.status}`)
+    .join(", ");
+  const businessDayText = target.business_day_check?.available
+    ? `business_day=${target.business_day_check.isBusinessDay ? "open" : "closed"}`
+    : `business_day_check=${target.business_day_check?.reason ?? "unavailable"}`;
+
+  return truncateText([
+    `target_status=${determineTargetStatus(target)}`,
+    businessDayText,
+    countText ? `step_counts=${countText}` : null,
+    issueText ? `issues=${issueText}` : null,
+  ].filter(Boolean).join(" | "));
+}
+
+function annotateStepResult(step, result) {
+  const elapsedMs =
+    step.started_at && step.finished_at
+      ? new Date(step.finished_at).getTime() - new Date(step.started_at).getTime()
+      : null;
+  const elapsedText = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? `elapsed_ms=${elapsedMs}` : null;
+
+  return {
+    status: result.status,
+    notes: formatStepNotes(step.step_name, result.status, result.notes, elapsedText),
+  };
 }
 
 async function maybePersistMarketFactors(row) {
@@ -196,6 +418,88 @@ async function maybePersistStockDaily(rows) {
   return true;
 }
 
+async function maybePersistKiwoomStockInfo(classificationRows, masterRows) {
+  if (
+    !getEnv("DATABASE_URL") ||
+    ((!classificationRows || classificationRows.length === 0) && (!masterRows || masterRows.length === 0))
+  ) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    if (masterRows?.length) {
+      await upsertStockMasterKiwoomMetadataRows(client, masterRows);
+    }
+
+    if (classificationRows?.length) {
+      await upsertIndustryClassificationRows(client, classificationRows);
+    }
+  });
+
+  return true;
+}
+
+async function maybePersistStockForeignOwnership(rows) {
+  if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertStockForeignOwnershipRows(client, rows);
+  });
+
+  return true;
+}
+
+async function maybePersistStockInvestorFlowRanks(rows) {
+  if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertStockInvestorFlowRankRows(client, rows);
+  });
+
+  return true;
+}
+
+async function maybePersistStockShortSale(rows) {
+  if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertStockShortSaleRows(client, rows);
+  });
+
+  return true;
+}
+
+async function maybePersistThemeRows(groupRows, componentRows) {
+  if (!getEnv("DATABASE_URL") || ((!groupRows || groupRows.length === 0) && (!componentRows || componentRows.length === 0))) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertThemeGroupRows(client, groupRows ?? []);
+    await upsertThemeComponentRows(client, componentRows ?? []);
+  });
+
+  return true;
+}
+
+async function maybePersistStockProgramTrading(rows) {
+  if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertStockProgramTradingRows(client, rows);
+  });
+
+  return true;
+}
+
 async function maybePersistDartDisclosure(result) {
   if (!getEnv("DATABASE_URL") || !result) {
     return false;
@@ -204,6 +508,18 @@ async function maybePersistDartDisclosure(result) {
   await withClient(async (client) => {
     await upsertDartCorpCodeRows(client, result.corpRows ?? []);
     await upsertDartDisclosureEventRows(client, result.rows ?? []);
+  });
+
+  return true;
+}
+
+async function maybePersistDartFinancialRaw(rows) {
+  if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertStockFinancialStatementRawRows(client, rows);
   });
 
   return true;
@@ -261,7 +577,8 @@ async function buildQualityCheckResult() {
     };
   }
 
-  const status = await withClient((client) => getIndustryClassificationStatus(client, 30));
+  const staleAfterDays = getIndustryClassificationRefreshDays();
+  const status = await withClient((client) => getIndustryClassificationStatus(client, staleAfterDays));
   const warnings = [];
 
   if (status.isStale) {
@@ -280,12 +597,99 @@ async function buildQualityCheckResult() {
   };
 }
 
-function rankPredictionRows(rows) {
+async function shouldRunKiwoomStockInfo() {
+  if (!getEnv("DATABASE_URL")) {
+    return {
+      shouldRun: true,
+      reason: "DATABASE_URL missing; cannot inspect current classification freshness.",
+    };
+  }
+
+  const staleAfterDays = getIndustryClassificationRefreshDays();
+  const status = await withClient((client) => getIndustryClassificationStatus(client, staleAfterDays));
+
+  if (status.isStale || status.hasMissing) {
+    return {
+      shouldRun: true,
+      reason: `industry classification refresh required (age_days=${status.ageDays ?? "null"}, missing=${status.missingCount}, threshold=${staleAfterDays})`,
+    };
+  }
+
+  return {
+    shouldRun: false,
+    reason: `industry classification still fresh (age_days=${status.ageDays}, threshold=${staleAfterDays}, missing=${status.missingCount})`,
+  };
+}
+
+const STOCK_PROGRAM_NET_BUY_ALPHA = 0.03;
+const STOCK_PROGRAM_TRADE_RATIO_ALPHA = 0.02;
+const STOCK_PROGRAM_NET_BUY_FEATURE = "program_net_buy_ratio_1d";
+const STOCK_PROGRAM_TRADE_RATIO_FEATURE = "program_trade_ratio_1d";
+
+function toFiniteNumber(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildFeatureStats(rows, featureNames) {
+  const stats = new Map();
+
+  for (const featureName of featureNames) {
+    const values = rows
+      .map((row) => toFiniteNumber(row[featureName]))
+      .filter((value) => value !== null);
+
+    if (values.length === 0) {
+      stats.set(featureName, { mean: 0, stddev: 0 });
+      continue;
+    }
+
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+    stats.set(featureName, {
+      mean,
+      stddev: Math.sqrt(variance),
+    });
+  }
+
+  return stats;
+}
+
+function getFeatureZScore(row, featureName, featureStats) {
+  const raw = toFiniteNumber(row[featureName]);
+  const stats = featureStats.get(featureName);
+  if (raw === null || !stats || !Number.isFinite(stats.stddev) || stats.stddev === 0) {
+    return 0;
+  }
+
+  return (raw - stats.mean) / stats.stddev;
+}
+
+function rankPredictionRows(rows, mode = "sector") {
+  const featureStats = mode === "stock"
+    ? buildFeatureStats(rows, [STOCK_PROGRAM_NET_BUY_FEATURE, STOCK_PROGRAM_TRADE_RATIO_FEATURE])
+    : null;
+
   return rows
-    .sort((left, right) => right.probability - left.probability)
+    .map((row) => {
+      const score = mode === "stock"
+        ? row.probability
+          + (STOCK_PROGRAM_NET_BUY_ALPHA * getFeatureZScore(row, STOCK_PROGRAM_NET_BUY_FEATURE, featureStats))
+          + (STOCK_PROGRAM_TRADE_RATIO_ALPHA * getFeatureZScore(row, STOCK_PROGRAM_TRADE_RATIO_FEATURE, featureStats))
+        : row.probability;
+      return {
+        ...row,
+        score,
+      };
+    })
+    .sort((left, right) => {
+      if (right.score !== left.score) {
+        return right.score - left.score;
+      }
+      return right.probability - left.probability;
+    })
     .map((row, index) => ({
       ...row,
-      score: row.probability,
       rank: index + 1,
     }));
 }
@@ -305,6 +709,41 @@ async function buildSectorSnapshotResult() {
   return {
     status: "completed",
     notes: "sector_daily_snapshot rebuilt from stock_daily_snapshot and stock_industry_classification.",
+  };
+}
+
+async function buildStockTraitProfilesResult(tradeDate) {
+  if (!getEnv("DATABASE_URL")) {
+    return {
+      status: "planned",
+      notes: "Stock trait profile build skipped because DATABASE_URL is missing.",
+    };
+  }
+
+  const result = await withClient(async (client) => rebuildStockTraitProfiles(client, tradeDate));
+  return {
+    status: "completed",
+    notes: `stock trait profiles rebuilt for ${result.tradeDate}. rows=${result.insertedCount}`,
+  };
+}
+
+async function buildMacroDailyResult() {
+  if (!getEnv("DATABASE_URL")) {
+    return {
+      status: "planned",
+      notes: "Macro layer build skipped because DATABASE_URL is missing.",
+    };
+  }
+
+  const result = await withClient(async (client) => {
+    const refreshCounts = await refreshMacroLayer(client);
+    const layerStatus = await getMacroLayerStatus(client);
+    return { refreshCounts, layerStatus };
+  });
+
+  return {
+    status: "completed",
+    notes: `macro layer refreshed | market_dates=${result.refreshCounts.marketDateCount} indicators=${result.refreshCounts.indicatorCount} events=${result.refreshCounts.eventCount} feature_rows=${result.layerStatus.featureRows} latest_macro_date=${result.layerStatus.latestFeatureTradeDate ?? "none"}`,
   };
 }
 
@@ -344,6 +783,92 @@ async function buildStockDisclosureDailyResult() {
   };
 }
 
+async function loadDartFinancialStatementsResult(tradeDate) {
+  if (!getEnv("DATABASE_URL")) {
+    return {
+      status: "planned",
+      notes: "DART financial raw load skipped because DATABASE_URL is missing.",
+    };
+  }
+
+  const candidates = await withClient((client) => getFinancialDisclosureCandidates(client, tradeDate));
+  if (candidates.length === 0) {
+    return {
+      status: "empty",
+      notes: `No periodic DART disclosures found for ${tradeDate}.`,
+    };
+  }
+
+  const allRows = [];
+  const attemptNotes = [];
+  let collectedCandidateCount = 0;
+
+  for (const candidate of candidates) {
+    const inferred = inferFinancialReportRequest(candidate.report_name, candidate.filed_date);
+    if (!inferred) {
+      attemptNotes.push(`${candidate.ticker}: skipped (unrecognized report name ${candidate.report_name})`);
+      continue;
+    }
+
+    let candidateRows = [];
+    for (const fsDiv of ["CFS", "OFS"]) {
+      const result = await collectDartFinancialStatementRaw({
+        ticker: candidate.ticker,
+        corpCode: candidate.corp_code,
+        businessYear: inferred.businessYear,
+        reportCode: inferred.reportCode,
+        fsDiv,
+        disclosedAt: candidate.filed_date,
+      });
+
+      if ((result.rows ?? []).length > 0) {
+        candidateRows = candidateRows.concat(result.rows);
+      }
+    }
+
+    if (candidateRows.length > 0) {
+      collectedCandidateCount += 1;
+      allRows.push(...candidateRows);
+      attemptNotes.push(`${candidate.ticker}: ${candidateRows.length} rows`);
+    } else {
+      attemptNotes.push(`${candidate.ticker}: empty`);
+    }
+  }
+
+  const persisted = await maybePersistDartFinancialRaw(allRows);
+  return {
+    status: allRows.length > 0 ? "completed" : "empty",
+    notes: [
+      `Periodic filings=${candidates.length}`,
+      `collected=${collectedCandidateCount}`,
+      `raw_rows=${allRows.length}`,
+      persisted ? "stock_financial_statement_raw upserted." : "DB upsert skipped.",
+      attemptNotes.slice(0, 10).join(" | "),
+    ].filter(Boolean).join(" | "),
+  };
+}
+
+async function buildStockFinancialDailyResult() {
+  if (!getEnv("DATABASE_URL")) {
+    return {
+      status: "planned",
+      notes: "Stock financial daily build skipped because DATABASE_URL is missing.",
+    };
+  }
+
+  const counts = await withClient(async (client) => {
+    await rebuildStockFinancialSnapshots(client);
+    await rebuildStockFinancialRatioSnapshots(client);
+    await rebuildStockFinancialAsofDaily(client);
+    return getStockFinancialRefreshCounts(client);
+  });
+
+  return {
+    status: "completed",
+    notes: `financial refresh complete | raw=${counts.raw_count} snapshot=${counts.snapshot_count} ratio=${counts.ratio_count} asof=${counts.asof_count}`,
+  };
+}
+
 async function runPredictionModelsResult() {
   if (!getEnv("DATABASE_URL")) {
     return {
@@ -364,7 +889,6 @@ async function runPredictionModelsResult() {
     const summaries = [];
     const sectorModelRow = models.find((row) => row.model_type === "sector");
     const stockModelRow = models.find((row) => row.model_type === "stock");
-    let selectedSectorCodes = [];
 
     if (sectorModelRow) {
       const metadata = sectorModelRow.metadata ?? {};
@@ -380,10 +904,9 @@ async function runPredictionModelsResult() {
             sector_code: row.sector_code,
             sector_name: row.sector_name,
             probability: predictProbability(metadata.model, row),
-          })));
-          selectedSectorCodes = ranked.slice(0, STOCK_PREDICTION_TOP_SECTOR_COUNT).map((row) => row.sector_code);
+          })), "sector");
           await replaceSectorPredictions(client, predictionDate, sectorModelRow.model_version, ranked);
-          summaries.push(`sector: ${ranked.length} rows for ${predictionDate} | selected sectors: ${selectedSectorCodes.length}`);
+          summaries.push(`sector: ${ranked.length} rows for ${predictionDate}`);
         }
       }
     }
@@ -392,12 +915,10 @@ async function runPredictionModelsResult() {
       const metadata = stockModelRow.metadata ?? {};
       if (!metadata.model) {
         summaries.push("stock: skipped (missing model metadata)");
-      } else if (selectedSectorCodes.length === 0) {
-        summaries.push("stock: skipped (no selected sectors)");
       } else {
-        const featureRows = await getLatestPredictionFeatureRows(client, "stock", { sectorCodes: selectedSectorCodes });
+        const featureRows = await getLatestPredictionFeatureRows(client, "stock");
         if (featureRows.length === 0) {
-          summaries.push("stock: skipped (no feature rows inside selected sectors)");
+          summaries.push("stock: skipped (no financially filtered stock feature rows)");
         } else {
           const predictionDate = featureRows[0].trade_date;
           const ranked = rankPredictionRows(featureRows.map((row) => ({
@@ -405,9 +926,12 @@ async function runPredictionModelsResult() {
             sector_code: row.sector_code,
             sector_name: row.sector_name,
             probability: predictProbability(metadata.model, row),
-          })));
+            pre_filter_status: row.pre_filter_status ?? null,
+            financial_judgement: row.financial_judgement ?? null,
+            financial_risk_score: row.financial_risk_score ?? null,
+          })), "stock");
           await replaceStockPredictions(client, predictionDate, stockModelRow.model_version, ranked);
-          summaries.push(`stock: ${ranked.length} rows for ${predictionDate} | sector filtered`);
+          summaries.push(`stock: ${ranked.length} rows for ${predictionDate} | all financially filtered stocks`);
         }
       }
     }
@@ -421,7 +945,8 @@ async function runPredictionModelsResult() {
   });
 }
 
-async function executeStep(stepName, tradeDate) {
+async function executeStep(stepName, tradeDate, mode) {
+  const kiwoomOptions = buildKiwoomCollectionOptions(mode);
   switch (stepName) {
     case "validate_trade_date":
       return {
@@ -438,18 +963,63 @@ async function executeStep(stepName, tradeDate) {
         notes: `${result.detail} | ${persisted ? "stock_master upserted." : "DB upsert skipped."}`,
       };
     }
+    case "load_kiwoom_stock_info": {
+      const refreshDecision = await shouldRunKiwoomStockInfo();
+      if (!refreshDecision.shouldRun) {
+        return {
+          status: "skipped",
+          notes: `Skipped Kiwoom stock info refresh. ${refreshDecision.reason}`,
+        };
+      }
+
+      const result = await collectKiwoomStockInfo(tradeDate, {
+        tickerLimit: kiwoomOptions.stockInfoTickerLimit,
+      });
+      const persisted = await maybePersistKiwoomStockInfo(
+        result.classificationRows,
+        result.masterRows,
+      );
+        return {
+          status: result.status,
+          notes: `${result.detail} | ${refreshDecision.reason} | ${persisted ? "stock_master metadata and stock_industry_classification upserted." : "DB upsert skipped."}`,
+        };
+      }
     case "load_market_daily_factors": {
       const results = await Promise.allSettled([
         collectMarketFactors(tradeDate),
         collectEcosFactors(tradeDate),
         collectFredFactors(tradeDate),
+        collectAlphaVantageChinaProxy(tradeDate),
+        collectYahooGoldFactors(tradeDate),
+        collectYahooCopperFactors(tradeDate),
+        collectYahooSemiconductorPeerFactors(tradeDate),
       ]);
       const krx = settledCollectorResult(results[0], "collectMarketFactors");
       const ecos = settledCollectorResult(results[1], "collectEcosFactors");
       const fred = settledCollectorResult(results[2], "collectFredFactors");
-      const mergedRow = mergeRows(krx.row, ecos.row, fred.row);
+      const alphaVantage = settledCollectorResult(results[3], "collectAlphaVantageChinaProxy");
+      const yahooGold = settledCollectorResult(results[4], "collectYahooGoldFactors");
+      const yahooCopper = settledCollectorResult(results[5], "collectYahooCopperFactors");
+      const yahooSemiconductorPeers = settledCollectorResult(results[6], "collectYahooSemiconductorPeerFactors");
+      const mergedRow = mergeRows(
+        krx.row,
+        ecos.row,
+        fred.row,
+        alphaVantage.row,
+        yahooGold.row,
+        yahooCopper.row,
+        yahooSemiconductorPeers.row,
+      );
       const persisted = krx.status === "completed" ? await maybePersistMarketFactors(mergedRow) : false;
-      const statuses = [krx.status, ecos.status, fred.status];
+      const statuses = [
+        krx.status,
+        ecos.status,
+        fred.status,
+        alphaVantage.status,
+        yahooGold.status,
+        yahooCopper.status,
+        yahooSemiconductorPeers.status,
+      ];
       const status = statuses.includes("completed")
         ? krx.status === "completed"
           ? "completed"
@@ -465,6 +1035,10 @@ async function executeStep(stepName, tradeDate) {
           krx.detail,
           ecos.detail,
           fred.detail,
+          alphaVantage.detail,
+          yahooGold.detail,
+          yahooCopper.detail,
+          yahooSemiconductorPeers.detail,
           persisted
             ? "market_daily_factors upserted."
             : krx.status === "completed"
@@ -481,6 +1055,52 @@ async function executeStep(stepName, tradeDate) {
         notes: `${result.detail} | ${persisted ? "stock_daily_snapshot upserted." : "DB upsert skipped."}`,
       };
     }
+    case "load_kiwoom_foreign_ownership": {
+      const result = await collectKiwoomForeignOwnership(tradeDate, {
+        tickerLimit: kiwoomOptions.foreignOwnershipTickerLimit,
+      });
+      const persisted = await maybePersistStockForeignOwnership(result.rows);
+      return {
+        status: result.status,
+        notes: `${result.detail} | ${persisted ? "stock_foreign_ownership_daily upserted." : "DB upsert skipped."}`,
+      };
+    }
+    case "load_kiwoom_investor_flow_ranks": {
+      const result = await collectKiwoomInvestorFlowRanks(tradeDate);
+      const persisted = await maybePersistStockInvestorFlowRanks(result.rows);
+      return {
+        status: result.status,
+        notes: `${result.detail} | ${persisted ? "stock_investor_flow_rank_snapshot upserted." : "DB upsert skipped."}`,
+      };
+    }
+    case "load_kiwoom_short_sale": {
+      const result = await collectKiwoomShortSale(tradeDate, {
+        tickerLimit: kiwoomOptions.shortSaleTickerLimit,
+      });
+      const persisted = await maybePersistStockShortSale(result.rows);
+      return {
+        status: result.status,
+        notes: `${result.detail} | ${persisted ? "stock_short_sale_daily upserted." : "DB upsert skipped."}`,
+      };
+    }
+    case "load_kiwoom_themes": {
+      const result = await collectKiwoomThemes(tradeDate, {
+        themeGroupLimit: kiwoomOptions.themeGroupLimit,
+      });
+      const persisted = await maybePersistThemeRows(result.groupRows, result.componentRows);
+      return {
+        status: result.status,
+        notes: `${result.detail} | ${persisted ? "theme snapshots upserted." : "DB upsert skipped."}`,
+      };
+    }
+    case "load_kiwoom_program_trading": {
+      const result = await collectKiwoomProgramTrading(tradeDate);
+      const persisted = await maybePersistStockProgramTrading(result.rows);
+      return {
+        status: result.status,
+        notes: `${result.detail} | ${persisted ? "stock_program_trading_daily upserted." : "DB upsert skipped."}`,
+      };
+    }
     case "load_dart_disclosure_events": {
       const result = await collectDartDisclosureEvents(tradeDate);
       const persisted = await maybePersistDartDisclosure(result);
@@ -489,10 +1109,18 @@ async function executeStep(stepName, tradeDate) {
         notes: `${result.detail} | ${persisted ? "dart disclosure rows upserted." : "DB upsert skipped."}`,
       };
     }
+    case "load_dart_financial_statements":
+      return loadDartFinancialStatementsResult(tradeDate);
     case "build_stock_disclosure_daily":
       return buildStockDisclosureDailyResult();
+    case "build_stock_financial_daily":
+      return buildStockFinancialDailyResult();
     case "build_sector_daily_snapshot":
       return buildSectorSnapshotResult();
+    case "build_stock_trait_profiles":
+      return buildStockTraitProfilesResult(tradeDate);
+    case "build_macro_daily":
+      return buildMacroDailyResult();
     case "build_feature_target_daily":
       return buildFeatureTargetResult();
     case "run_prediction_models":
@@ -545,7 +1173,7 @@ async function persistRunToDb(payload) {
         finished_at: finishedAt,
         status,
         step_count: target.steps.length,
-        notes: target.reason,
+        notes: buildTargetSummary(target),
       });
 
       for (const step of target.steps) {
@@ -565,7 +1193,16 @@ async function run() {
   const args = parseArgs(process.argv.slice(2));
   const runId = `${args.mode}-${Date.now()}`;
   const targets = buildRunTargets(args);
-  const derivedSteps = new Set(["build_stock_disclosure_daily", "build_sector_daily_snapshot", "build_feature_target_daily", "run_prediction_models"]);
+  const derivedSteps = new Set([
+    "load_kiwoom_stock_info",
+    "build_stock_disclosure_daily",
+    "build_stock_financial_daily",
+    "build_sector_daily_snapshot",
+    "build_stock_trait_profiles",
+    "build_macro_daily",
+    "build_feature_target_daily",
+    "run_prediction_models",
+  ]);
   const requestPaceMs = Number(getEnv("BATCH_TARGET_DELAY_MS", "250"));
 
   const payload = {
@@ -573,11 +1210,22 @@ async function run() {
     mode: args.mode,
     started_at: new Date().toISOString(),
     sources: SOURCE_MAP,
-    targets: targets.map((tradeDate) => ({
-      trade_date: tradeDate,
-      skipped: isWeekend(tradeDate),
-      reason: isWeekend(tradeDate) ? "Weekend only. KRX holiday calendar integration is still pending." : null,
-      steps: BATCH_STEPS.map((step, index) => createStepLog(step, index + 1, tradeDate)),
+    targets: await Promise.all(targets.map(async (tradeDate) => {
+      const businessDayCheck = await getKrxBusinessDayCheck(tradeDate);
+      const skipped = isWeekend(tradeDate) || (businessDayCheck.available && businessDayCheck.isBusinessDay === false);
+      const reason = isWeekend(tradeDate)
+        ? "Weekend only. KRX holiday calendar integration is still pending."
+        : businessDayCheck.available && businessDayCheck.isBusinessDay === false
+          ? `exchange_calendars confirmed non-business day (${businessDayCheck.reason})`
+          : null;
+
+      return {
+        trade_date: tradeDate,
+        skipped,
+        reason,
+        business_day_check: businessDayCheck,
+        steps: BATCH_STEPS.map((step, index) => createStepLog(step, index + 1, tradeDate)),
+      };
     })),
   };
   const finalExecutableTradeDate = [...payload.targets].reverse().find((target) => !target.skipped)?.trade_date ?? null;
@@ -600,15 +1248,19 @@ async function run() {
 
       step.started_at = new Date().toISOString();
       try {
-        const result = await executeStep(step.step_name, target.trade_date);
-        step.status = result.status;
-        step.notes = result.notes;
+        const result = await executeStep(step.step_name, target.trade_date, args.mode);
+        step.finished_at = new Date().toISOString();
+        const annotated = annotateStepResult(step, result);
+        step.status = annotated.status;
+        step.notes = annotated.notes;
       } catch (error) {
         step.status = "failed";
-        step.notes = normalizeStepError(error);
+        step.notes = summarizeError(error);
+        step.finished_at = new Date().toISOString();
       }
-      step.finished_at = new Date().toISOString();
     }
+
+    target.reason = buildTargetSummary(target);
 
     if (requestPaceMs > 0 && target !== payload.targets.at(-1)) {
       await sleep(requestPaceMs);
@@ -635,12 +1287,17 @@ async function run() {
     const prefix = target.skipped ? "[SKIP]" : "[PLAN]";
     console.log(`${prefix} ${target.trade_date}`);
     if (target.reason) {
-      console.log(`  reason: ${target.reason}`);
-      continue;
+      console.log(`  summary: ${target.reason}`);
+      if (target.skipped) {
+        continue;
+      }
     }
 
     for (const step of target.steps) {
       console.log(`  ${String(step.step_order).padStart(2, "0")}. ${step.step_name} (${step.status})`);
+      if (step.status === "failed" || step.status === "warning" || step.status === "blocked") {
+        console.log(`      ${truncateText(step.notes, 240)}`);
+      }
     }
   }
 

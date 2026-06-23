@@ -2,7 +2,17 @@ import Link from "next/link";
 
 import { getMonitoringOverview } from "./monitoring/data";
 import { PredictionPanels } from "./monitoring/prediction-panels";
-import { formatDate, formatDateTime, formatPercent, formatRankChange, formatRatio } from "./monitoring/shared";
+import {
+  formatDate,
+  formatDateTime,
+  formatFinancialReasonSummary,
+  formatFinancialRiskScore,
+  formatPercent,
+  formatRankChange,
+  formatRatio,
+  getFinancialJudgementLabel,
+  getFinancialJudgementTone,
+} from "./monitoring/shared";
 
 function MetricCard({ label, value, tone = "neutral" }: { label: string; value: string; tone?: "neutral" | "up" | "down" }) {
   return (
@@ -13,12 +23,12 @@ function MetricCard({ label, value, tone = "neutral" }: { label: string; value: 
   );
 }
 
-function toSearchParamValue(value: string | string[] | undefined) {
-  if (Array.isArray(value)) {
-    return value[0] ?? null;
+function averageProbability(rows: Array<{ probability: number }>) {
+  if (rows.length === 0) {
+    return null;
   }
 
-  return value ?? null;
+  return rows.reduce((sum, row) => sum + row.probability, 0) / rows.length;
 }
 
 function formatHitFlag(hitFlag: number | null, evaluated: boolean) {
@@ -29,52 +39,306 @@ function formatHitFlag(hitFlag: number | null, evaluated: boolean) {
   return hitFlag === 1 ? "Hit" : "Miss";
 }
 
+function getStrategyLabel(value: string | null | undefined) {
+  switch (value) {
+    case "trend":
+      return "Trend";
+    case "rebound":
+      return "Rebound";
+    default:
+      return "Neutral";
+  }
+}
+
+function getMacroTone(value: string | null | undefined) {
+  switch (value) {
+    case "risk_on":
+    case "easing":
+      return "up" as const;
+    case "risk_off":
+    case "tight":
+      return "down" as const;
+    default:
+      return "neutral" as const;
+  }
+}
+
 export default async function HomePage({
   searchParams,
 }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const resolvedSearchParams = (await searchParams) ?? {};
-  const selectedSectorCode = toSearchParamValue(resolvedSearchParams.sector);
-  const overview = await getMonitoringOverview(selectedSectorCode);
+  await searchParams;
+  const overview = await getMonitoringOverview(null);
   const latestPerformance = overview.performance.slice(0, 6);
+  const financePassCount = overview.topStocks.filter((row) => row.financialJudgement === "pass").length;
+  const financeReviewCount = overview.topStocks.filter((row) => row.financialJudgement === "review").length;
+  const financeRejectCount = overview.topStocks.filter((row) => row.financialJudgement === "reject").length;
+  const financeUnavailableCount = overview.topStocks.filter((row) => !row.financialJudgement || row.financialJudgement === "unavailable").length;
+  const financePassRows = overview.topStocks.filter((row) => row.financialJudgement === "pass").slice(0, 6);
+  const trendRows = overview.trendStocks;
+  const reboundRows = overview.reboundStocks;
+  const neutralRows = overview.neutralStocks;
+  const avgTopProbability = averageProbability(overview.topStocks);
+  const latestStockPerformance = overview.performance.find((row) => row.entityType === "stock") ?? null;
 
   return (
     <main className="monitor-shell">
       <section className="hero-panel">
         <div>
-          <p className="eyebrow">Prediction Monitoring</p>
-          <h1>KRX prediction operating console</h1>
+          <p className="eyebrow">Stock First Console</p>
+          <h1>Stock predictions come first</h1>
           <p className="hero-copy">
-            Source data is updated into PostgreSQL first. Sector snapshots, feature/target tables, baseline models,
-            and prediction results are monitored here.
+            The live board now starts from all financially filtered stocks. Ranking is driven by stock-model probability,
+            split same-day program signals, post-prediction financial judgement, and a strategy layer that separates trend from rebound.
           </p>
         </div>
         <div className="hero-meta">
-          <span>Latest prediction date</span>
+          <span>Latest stock prediction date</span>
           <strong>{formatDate(overview.latestPredictionDate)}</strong>
           <small>Last prediction run {formatDateTime(overview.dataStatus.latestPredictionRunAt)}</small>
         </div>
       </section>
 
       <section className="metrics-grid">
-        <MetricCard label="stock_master rows" value={String(overview.dataStatus.stockMasterCount)} />
-        <MetricCard label="classified rows" value={String(overview.dataStatus.classifiedCount)} />
+        <MetricCard label="top 20 candidates" value={String(overview.topStocks.length)} />
+        <MetricCard label="trend candidates" value={String(overview.stockStrategyCounts.trend)} tone={overview.stockStrategyCounts.trend > 0 ? "up" : "neutral"} />
+        <MetricCard label="rebound candidates" value={String(overview.stockStrategyCounts.rebound)} />
+        <MetricCard label="finance pass" value={String(financePassCount)} tone={financePassCount > 0 ? "up" : "neutral"} />
+        <MetricCard label="finance review" value={String(financeReviewCount)} />
         <MetricCard
-          label="missing classifications"
-          value={String(overview.dataStatus.missingClassificationCount)}
-          tone={overview.dataStatus.missingClassificationCount > 0 ? "down" : "neutral"}
+          label="finance reject"
+          value={String(financeRejectCount)}
+          tone={financeRejectCount > 0 ? "down" : "neutral"}
         />
-        <MetricCard label="latest stock date" value={formatDate(overview.dataStatus.latestStockTradeDate)} />
-        <MetricCard label="latest market date" value={formatDate(overview.dataStatus.latestMarketTradeDate)} />
+        <MetricCard label="avg top probability" value={formatRatio(avgTopProbability)} />
+        <MetricCard
+          label="latest stock hit ratio"
+          value={latestStockPerformance ? formatRatio(latestStockPerformance.hitRatio) : "-"}
+          tone={latestStockPerformance && latestStockPerformance.hitRatio >= 0.5 ? "up" : "neutral"}
+        />
       </section>
 
-      <PredictionPanels
-        currentSectors={overview.currentSectors}
-        latestCurrentSectorTradeDate={overview.latestCurrentSectorTradeDate}
-        topSectors={overview.topSectors}
-        selectedSectorCode={overview.selectedSectorCode}
-      />
+      <section className="panel">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">Macro layer</p>
+            <h2>Current macro regime</h2>
+            <small>Common market context shared across the full Korea stock universe. This is the live status of the new macro layer.</small>
+          </div>
+        </div>
+        <div className="metrics-grid">
+          <MetricCard label="macro date" value={formatDate(overview.macroStatus.latestTradeDate)} />
+          <MetricCard
+            label="risk regime"
+            value={overview.macroStatus.riskRegime ?? "-"}
+            tone={getMacroTone(overview.macroStatus.riskRegime)}
+          />
+          <MetricCard
+            label="liquidity regime"
+            value={overview.macroStatus.liquidityRegime ?? "-"}
+            tone={getMacroTone(overview.macroStatus.liquidityRegime)}
+          />
+          <MetricCard label="indicators" value={String(overview.macroStatus.distinctIndicators)} />
+          <MetricCard label="indicator rows" value={String(overview.macroStatus.indicatorRows)} />
+          <MetricCard label="event rows" value={String(overview.macroStatus.eventRows)} />
+          <MetricCard label="USD/KRW 1D" value={formatPercent(overview.macroStatus.usdkrwReturn1d)} />
+          <MetricCard label="DXY 5D" value={formatPercent(overview.macroStatus.dxyReturn5d)} />
+          <MetricCard label="KR term spread" value={overview.macroStatus.krTermSpread === null ? "-" : overview.macroStatus.krTermSpread.toFixed(2)} />
+          <MetricCard label="US term spread" value={overview.macroStatus.usTermSpread === null ? "-" : overview.macroStatus.usTermSpread.toFixed(2)} />
+          <MetricCard label="WTI 5D" value={formatPercent(overview.macroStatus.wtiReturn5d)} />
+          <MetricCard label="Gold 5D" value={formatPercent(overview.macroStatus.goldReturn5d)} />
+          <MetricCard label="Copper 5D" value={formatPercent(overview.macroStatus.copperReturn5d)} />
+          <MetricCard label="China proxy 1D" value={formatPercent(overview.macroStatus.chinaProxyReturn1d)} />
+          <MetricCard label="China proxy 5D" value={formatPercent(overview.macroStatus.chinaProxyReturn5d)} />
+          <MetricCard label="SOX 1D" value={formatPercent(overview.macroStatus.soxReturn1d)} />
+          <MetricCard label="VIX close" value={overview.macroStatus.vixClose === null ? "-" : overview.macroStatus.vixClose.toFixed(2)} />
+          <MetricCard label="VIX 1D" value={formatPercent(overview.macroStatus.vixReturn1d)} />
+        </div>
+      </section>
+
+      <section className="detail-grid">
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <p className="eyebrow">1. Trend Rise Recommendations</p>
+              <h2>추세 지속형 상승 후보</h2>
+              <small>가격 구조와 모멘텀이 상대적으로 유지되는 종목만 따로 본 추천 보드입니다. 클릭하면 상세 페이지로 이동합니다.</small>
+            </div>
+          </div>
+          <div className="table-block">
+            <div className="table-row header top-stock-row">
+              <span>S.Rank</span>
+              <span>Stock</span>
+              <span>Prob.</span>
+              <span>Finance</span>
+              <span>R.Chg</span>
+            </div>
+            {trendRows.map((row) => {
+              const riskScore = formatFinancialRiskScore(row.financialRiskScore);
+
+              return (
+                <div className="table-row top-stock-row" key={`${row.ticker}-${row.modelVersion}`}>
+                  <span>{row.strategyRank ?? row.rank}</span>
+                  <span>
+                    <Link className="stock-name-link" href={`/stocks/${row.ticker}`}>
+                      <strong>{row.name}</strong>
+                    </Link>
+                    <small>{row.ticker}</small>
+                    <small>{row.sectorName ?? "-"}</small>
+                    <small>{getStrategyLabel(row.strategyType)} / overall {row.rank}</small>
+                  </span>
+                  <span>
+                    <strong>{formatRatio(row.probability)}</strong>
+                    <small>{formatDate(row.predictionDate)}</small>
+                  </span>
+                  <span>
+                    <strong className={`judgement-badge ${getFinancialJudgementTone(row.financialJudgement)}`}>
+                      {getFinancialJudgementLabel(row.financialJudgement)}
+                    </strong>
+                    <small>
+                      Pre {row.preFilterStatus ?? "-"}
+                      {riskScore === null ? "" : ` · Risk ${riskScore}`}
+                    </small>
+                    {row.strategyReason ? <small>{row.strategyReason}</small> : null}
+                    {row.financialReasonSummary ? <small>{formatFinancialReasonSummary(row.financialReasonSummary)}</small> : null}
+                  </span>
+                  <span>{formatRankChange(row.rank, row.previousRank)}</span>
+                </div>
+              );
+            })}
+            {trendRows.length === 0 ? (
+              <div className="table-empty">No trend candidates are available in the current prediction set.</div>
+            ) : null}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <p className="eyebrow">2. Rebound Rise Recommendations</p>
+              <h2>반등형 상승 후보</h2>
+              <small>최근 약세였지만 이벤트, 거래량, 수급, 단기 반전 신호가 보이는 종목을 따로 본 추천 보드입니다.</small>
+            </div>
+          </div>
+          <div className="table-block">
+            <div className="table-row header top-stock-row">
+              <span>S.Rank</span>
+              <span>Stock</span>
+              <span>Prob.</span>
+              <span>Finance</span>
+              <span>R.Chg</span>
+            </div>
+            {reboundRows.map((row) => {
+              const riskScore = formatFinancialRiskScore(row.financialRiskScore);
+
+              return (
+                <div className="table-row top-stock-row" key={`rebound-${row.ticker}-${row.modelVersion}`}>
+                  <span>{row.strategyRank ?? row.rank}</span>
+                  <span>
+                    <Link className="stock-name-link" href={`/stocks/${row.ticker}`}>
+                      <strong>{row.name}</strong>
+                    </Link>
+                    <small>{row.ticker}</small>
+                    <small>{row.sectorName ?? "-"}</small>
+                    <small>{getStrategyLabel(row.strategyType)} / overall {row.rank}</small>
+                  </span>
+                  <span>
+                    <strong>{formatRatio(row.probability)}</strong>
+                    <small>{formatDate(row.predictionDate)}</small>
+                  </span>
+                  <span>
+                    <strong className={`judgement-badge ${getFinancialJudgementTone(row.financialJudgement)}`}>
+                      {getFinancialJudgementLabel(row.financialJudgement)}
+                    </strong>
+                    <small>
+                      Pre {row.preFilterStatus ?? "-"}
+                      {riskScore === null ? "" : ` · Risk ${riskScore}`}
+                    </small>
+                    {row.strategyReason ? <small>{row.strategyReason}</small> : null}
+                    {row.financialReasonSummary ? <small>{formatFinancialReasonSummary(row.financialReasonSummary)}</small> : null}
+                  </span>
+                  <span>{formatRankChange(row.rank, row.previousRank)}</span>
+                </div>
+              );
+            })}
+            {reboundRows.length === 0 ? (
+              <div className="table-empty">No rebound candidates are available in the current prediction set.</div>
+            ) : null}
+          </div>
+        </section>
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <p className="eyebrow">3. Finance Overlay Summary</p>
+              <h2>재무 필터 통과 현황</h2>
+              <small>현재 추천 후보 중 재무적으로 얼마나 통과했는지와, 통과 종목 중 어떤 종목이 강한지 빠르게 확인하는 요약 보드입니다.</small>
+            </div>
+          </div>
+          <div className="stock-summary-stack">
+            <div className="stock-summary-card">
+              <span>Finance pass</span>
+              <strong>{financePassCount}</strong>
+              <small>현재 상위 추천군 중 재무 후검증을 가장 깔끔하게 통과한 종목 수입니다.</small>
+            </div>
+            <div className="stock-summary-card">
+              <span>Finance review</span>
+              <strong>{financeReviewCount}</strong>
+              <small>모델은 선호하지만 레버리지, 유동성, 수익성 등에서 추가 검토가 필요한 종목 수입니다.</small>
+            </div>
+            <div className="stock-summary-card">
+              <span>Finance unavailable</span>
+              <strong>{financeUnavailableCount}</strong>
+              <small>재무 커버리지가 비어 있어 상세 페이지에서 누락 항목을 확인해야 하는 종목 수입니다.</small>
+            </div>
+            <div className="stock-summary-card">
+              <span>Neutral strategy</span>
+              <strong>{overview.stockStrategyCounts.neutral}</strong>
+              <small>추세형도 반등형도 아닌 중립 버킷에 남아 있는 종목 수입니다.</small>
+            </div>
+          </div>
+          <div className="table-block compact-table-block">
+            <div className="table-row header stock-pass-row">
+              <span>Rank</span>
+              <span>Pass candidate</span>
+              <span>Prob.</span>
+              <span>Reason</span>
+            </div>
+            {financePassRows.map((row) => (
+              <div className="table-row stock-pass-row" key={`pass-${row.ticker}-${row.rank}`}>
+                <span>{row.rank}</span>
+                <span>
+                  <Link className="stock-name-link" href={`/stocks/${row.ticker}`}>
+                    <strong>{row.name}</strong>
+                  </Link>
+                  <small>{row.ticker}</small>
+                  <small>{row.sectorName ?? "-"}</small>
+                  <small>{getStrategyLabel(row.strategyType)}</small>
+                </span>
+                <span>{formatRatio(row.probability)}</span>
+                <span>{formatFinancialReasonSummary(row.financialReasonSummary) ?? "주요 재무 경고 없음"}</span>
+              </div>
+            ))}
+            {financePassRows.length === 0 ? (
+              <div className="table-empty">No finance-pass candidates are visible in the current top 20.</div>
+            ) : null}
+          </div>
+        </section>
+      </section>
+
+      <section className="panel">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">Sector context</p>
+            <h2>Sector boards for reference</h2>
+            <small>Sector predictions are now secondary context. Use them to read market structure, not to gate stock selection.</small>
+          </div>
+        </div>
+        <PredictionPanels
+          currentSectors={overview.currentSectors}
+          latestCurrentSectorTradeDate={overview.latestCurrentSectorTradeDate}
+        />
+      </section>
 
       <section className="dashboard-grid secondary">
         <section className="panel">
@@ -236,17 +500,17 @@ export default async function HomePage({
       </section>
 
       <section className="panel">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">History</p>
-              <h2>Prediction history</h2>
-              <small>Recent sector and stock predictions joined with realized 5-day outcome when evaluation is available.</small>
-            </div>
-            <Link className="detail-link" href="/prediction-history">
-              Detail
-            </Link>
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">History</p>
+            <h2>Prediction history</h2>
+            <small>Recent sector and stock predictions joined with realized 5-day outcome when evaluation is available.</small>
           </div>
-          <div className="table-block">
+          <Link className="detail-link" href="/prediction-history">
+            Detail
+          </Link>
+        </div>
+        <div className="table-block">
           <div className="table-row header prediction-history-row">
             <span>Date</span>
             <span>Type</span>

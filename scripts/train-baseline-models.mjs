@@ -1,4 +1,5 @@
 import { closePool, withClient } from "./lib/db.mjs";
+import { getEnv } from "./lib/env.mjs";
 import { predictProbability, trainLogisticRegression } from "./lib/logistic-regression.mjs";
 import { getTrainingDataset, saveModelRegistry, saveTrainingRun } from "./repositories/prediction-pipeline.mjs";
 
@@ -28,11 +29,18 @@ const FEATURE_SETS = {
     "us_term_spread_10y_2y",
     "wti_return_5d",
     "brent_return_5d",
+    "gold_return_5d",
+    "copper_return_5d",
+    "china_proxy_return_1d",
+    "china_proxy_return_5d",
     "nasdaq_return_1d",
     "sox_return_1d",
     "sp500_return_1d",
     "vix_close",
     "vix_return_1d",
+    "gold_return_5d_x_defensive",
+    "copper_return_5d_x_industrial",
+    "china_proxy_return_5d_x_china_sensitive",
     "sox_return_1d_x_semiconductor",
     "nasdaq_return_1d_x_semiconductor",
     "usdkrw_return_1d_x_export_electronics",
@@ -68,6 +76,24 @@ const FEATURE_SETS = {
     "price_distance_from_60d_high",
     "relative_strength_vs_sector_20d",
     "stock_rank_in_sector_by_return_5d",
+    "investor_net_buy_foreign_ratio_1d",
+    "investor_net_buy_foreign_ratio_5d",
+    "investor_net_buy_foreign_ratio_20d",
+    "investor_net_buy_inst_ratio_1d",
+    "investor_net_buy_inst_ratio_5d",
+    "investor_net_buy_inst_ratio_20d",
+    "investor_net_buy_retail_ratio_1d",
+    "investor_net_buy_retail_ratio_5d",
+    "investor_net_buy_retail_ratio_20d",
+    "foreign_ownership_rate",
+    "foreign_ownership_rate_change_1d",
+    "foreign_ownership_rate_change_5d",
+    "short_sale_trade_weight_1d",
+    "short_sale_trade_weight_change_5d",
+    "program_net_buy_ratio_1d",
+    "program_trade_ratio_1d",
+    "theme_count_10d",
+    "top_theme_profit_rate_10d",
     "total_disclosure_count_1d",
     "periodic_disclosure_count_1d",
     "major_issue_disclosure_count_1d",
@@ -94,6 +120,30 @@ const FEATURE_SETS = {
     "us_2y_yield",
     "wti_return_5d",
     "brent_return_5d",
+    "gold_return_5d",
+    "copper_return_5d",
+    "china_proxy_return_1d",
+    "china_proxy_return_5d",
+    "gold_return_5d_x_defensive",
+    "copper_return_5d_x_industrial",
+    "china_proxy_return_5d_x_china_sensitive",
+    "subgroup_confidence",
+    "matched_by_override",
+    "subgroup_semiconductor_flag",
+    "subgroup_semiconductor_memory_flag",
+    "subgroup_semiconductor_equipment_flag",
+    "subgroup_semiconductor_material_flag",
+    "subgroup_semiconductor_osat_flag",
+    "subgroup_semiconductor_test_flag",
+    "sox_return_1d_x_subgroup_semiconductor",
+    "nasdaq_return_1d_x_subgroup_semiconductor",
+    "usdkrw_return_1d_x_subgroup_semiconductor",
+    "foreign_ownership_rate_change_1d_x_subgroup_semiconductor",
+    "program_net_buy_ratio_1d_x_subgroup_semiconductor",
+    "semiconductor_peer_avg_return_1d_x_subgroup_semiconductor",
+    "semiconductor_peer_avg_return_3d_x_subgroup_semiconductor",
+    "semiconductor_peer_avg_return_5d_x_subgroup_semiconductor",
+    "semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor",
     "nasdaq_return_1d",
     "sox_return_1d",
     "sp500_return_1d",
@@ -101,6 +151,91 @@ const FEATURE_SETS = {
     "vix_return_1d",
   ],
 };
+
+const STOCK_FEATURE_GROUPS = {
+  investor_ratios: [
+    "investor_net_buy_foreign_ratio_1d",
+    "investor_net_buy_foreign_ratio_5d",
+    "investor_net_buy_foreign_ratio_20d",
+    "investor_net_buy_inst_ratio_1d",
+    "investor_net_buy_inst_ratio_5d",
+    "investor_net_buy_inst_ratio_20d",
+    "investor_net_buy_retail_ratio_1d",
+    "investor_net_buy_retail_ratio_5d",
+    "investor_net_buy_retail_ratio_20d",
+  ],
+  foreign_ownership: [
+    "foreign_ownership_rate",
+    "foreign_ownership_rate_change_1d",
+    "foreign_ownership_rate_change_5d",
+  ],
+  short_sale: [
+    "short_sale_trade_weight_1d",
+    "short_sale_trade_weight_change_5d",
+  ],
+  program_trading: [
+    "program_net_buy_ratio_1d",
+    "program_trade_ratio_1d",
+  ],
+  theme: [
+    "theme_count_10d",
+    "top_theme_profit_rate_10d",
+  ],
+  subgroup: [
+    "subgroup_confidence",
+    "matched_by_override",
+    "subgroup_semiconductor_flag",
+    "subgroup_semiconductor_memory_flag",
+    "subgroup_semiconductor_equipment_flag",
+    "subgroup_semiconductor_material_flag",
+    "subgroup_semiconductor_osat_flag",
+    "subgroup_semiconductor_test_flag",
+    "sox_return_1d_x_subgroup_semiconductor",
+    "nasdaq_return_1d_x_subgroup_semiconductor",
+    "usdkrw_return_1d_x_subgroup_semiconductor",
+    "foreign_ownership_rate_change_1d_x_subgroup_semiconductor",
+    "program_net_buy_ratio_1d_x_subgroup_semiconductor",
+    "semiconductor_peer_avg_return_1d_x_subgroup_semiconductor",
+    "semiconductor_peer_avg_return_3d_x_subgroup_semiconductor",
+    "semiconductor_peer_avg_return_5d_x_subgroup_semiconductor",
+    "semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor",
+  ],
+};
+
+function parseFeatureGroupOverrides(name) {
+  const raw = getEnv(name, "");
+  if (!raw) {
+    return [];
+  }
+
+  return [...new Set(
+    raw
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean),
+  )];
+}
+
+function getStockFeatureCandidates() {
+  const excludedGroups = parseFeatureGroupOverrides("STOCK_FEATURE_EXCLUDE_GROUPS");
+  if (excludedGroups.length === 0) {
+    return {
+      candidates: FEATURE_SETS.stock,
+      excludedGroups: [],
+      excludedFeatures: [],
+    };
+  }
+
+  const excludedFeatures = [...new Set(
+    excludedGroups.flatMap((group) => STOCK_FEATURE_GROUPS[group] ?? []),
+  )];
+
+  return {
+    candidates: FEATURE_SETS.stock.filter((name) => !excludedFeatures.includes(name)),
+    excludedGroups,
+    excludedFeatures,
+  };
+}
 
 function chooseFeatureNames(rows, candidates, options = {}) {
   const labeledRows = rows.filter((row) => row.label === 0 || row.label === 1);
@@ -180,7 +315,10 @@ function filterStockRowsBySelectedSectors(rows, selectedSectorKeySet) {
 
 async function trainOneModel(client, modelType, sourceRows, metadataOverrides = {}) {
   const rows = sourceRows;
-  const featureSelection = chooseFeatureNames(rows, FEATURE_SETS[modelType], {
+  const stockFeatureConfig = modelType === "stock"
+    ? getStockFeatureCandidates()
+    : { candidates: FEATURE_SETS[modelType], excludedGroups: [], excludedFeatures: [] };
+  const featureSelection = chooseFeatureNames(rows, stockFeatureConfig.candidates, {
     shouldForceInclude: (name) => modelType === "sector" && name.includes("_x_"),
   });
   const featureNames = featureSelection.selected;
@@ -213,6 +351,8 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
         featureNames,
         skippedFeatureNames: featureSelection.skipped,
         featureCoverage: featureSelection.coverage,
+        excludedFeatureGroups: stockFeatureConfig.excludedGroups,
+        excludedFeatures: stockFeatureConfig.excludedFeatures,
         sourceRowCount: sourceRows.length,
         sampledRowCount: rows.length,
         model,
@@ -252,6 +392,8 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
         featureNames,
         skippedFeatureNames: featureSelection.skipped,
         featureCoverage: featureSelection.coverage,
+        excludedFeatureGroups: stockFeatureConfig.excludedGroups,
+        excludedFeatures: stockFeatureConfig.excludedFeatures,
         sourceRowCount: sourceRows.length,
         sampledRowCount: rows.length,
         error: error instanceof Error ? error.message : String(error),

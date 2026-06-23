@@ -1,12 +1,17 @@
-import { closePool, withClient } from "./lib/db.mjs";
+import { closePool, withAdvisoryLock, withClient, withDeadlockRetry } from "./lib/db.mjs";
 import { predictProbability } from "./lib/logistic-regression.mjs";
+import { classifyStockStrategy, groupRankedRowsByStrategy } from "./lib/stock-strategy.mjs";
 import {
   getActiveModels,
   getHistoricalPredictionFeatureRows,
   refreshPredictionEvaluations,
 } from "./repositories/prediction-pipeline.mjs";
 
-const STOCK_PREDICTION_TOP_SECTOR_COUNT = 5;
+const STOCK_PROGRAM_NET_BUY_ALPHA = 0.03;
+const STOCK_PROGRAM_TRADE_RATIO_ALPHA = 0.02;
+const STOCK_PROGRAM_NET_BUY_FEATURE = "program_net_buy_ratio_1d";
+const STOCK_PROGRAM_TRADE_RATIO_FEATURE = "program_trade_ratio_1d";
+const PREDICTION_WRITE_LOCK_KEY = 42011;
 
 function toDateText(value) {
   if (value instanceof Date) {
@@ -24,7 +29,46 @@ function chunk(array, size) {
   return output;
 }
 
-function rankRowsByDate(rows) {
+function toFiniteNumber(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildFeatureStats(rows, featureNames) {
+  const stats = new Map();
+
+  for (const featureName of featureNames) {
+    const values = rows
+      .map((row) => toFiniteNumber(row[featureName]))
+      .filter((value) => value !== null);
+
+    if (values.length === 0) {
+      stats.set(featureName, { mean: 0, stddev: 0 });
+      continue;
+    }
+
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+    stats.set(featureName, {
+      mean,
+      stddev: Math.sqrt(variance),
+    });
+  }
+
+  return stats;
+}
+
+function getFeatureZScore(row, featureName, featureStats) {
+  const raw = toFiniteNumber(row[featureName]);
+  const stats = featureStats.get(featureName);
+  if (raw === null || !stats || !Number.isFinite(stats.stddev) || stats.stddev === 0) {
+    return 0;
+  }
+
+  return (raw - stats.mean) / stats.stddev;
+}
+
+function rankRowsByDate(rows, modelType) {
   const grouped = new Map();
 
   for (const row of rows) {
@@ -37,48 +81,39 @@ function rankRowsByDate(rows) {
 
   const ranked = [];
   for (const [tradeDate, groupRows] of grouped.entries()) {
+    const featureStats = modelType === "stock"
+      ? buildFeatureStats(groupRows, [STOCK_PROGRAM_NET_BUY_FEATURE, STOCK_PROGRAM_TRADE_RATIO_FEATURE])
+      : null;
+
     groupRows
-      .sort((left, right) => right.probability - left.probability)
+      .map((row) => {
+        const score = modelType === "stock"
+          ? row.probability
+            + (STOCK_PROGRAM_NET_BUY_ALPHA * getFeatureZScore(row, STOCK_PROGRAM_NET_BUY_FEATURE, featureStats))
+            + (STOCK_PROGRAM_TRADE_RATIO_ALPHA * getFeatureZScore(row, STOCK_PROGRAM_TRADE_RATIO_FEATURE, featureStats))
+            + (toFiniteNumber(row.strategy_score_adjustment) ?? 0)
+          : row.probability;
+        return {
+          ...row,
+          score,
+        };
+      })
+      .sort((left, right) => {
+        if (right.score !== left.score) {
+          return right.score - left.score;
+        }
+        return right.probability - left.probability;
+      })
       .forEach((row, index) => {
         ranked.push({
           ...row,
           prediction_date: tradeDate,
-          score: row.probability,
           rank: index + 1,
         });
       });
   }
 
   return ranked;
-}
-
-function buildSelectedSectorKeySetFromRankedRows(rows, topN) {
-  const grouped = new Map();
-
-  for (const row of rows) {
-    if (!grouped.has(row.prediction_date)) {
-      grouped.set(row.prediction_date, []);
-    }
-    grouped.get(row.prediction_date).push(row);
-  }
-
-  const selected = new Set();
-
-  for (const [predictionDate, groupRows] of grouped.entries()) {
-    groupRows
-      .sort((left, right) => left.rank - right.rank)
-      .slice(0, topN)
-      .forEach((row) => {
-        const sectorCode = row.sector_code ?? row.entity_key;
-        selected.add(`${predictionDate}|${sectorCode}`);
-      });
-  }
-
-  return selected;
-}
-
-function filterStockRowsBySelectedSectors(rows, selectedSectorKeySet) {
-  return rows.filter((row) => selectedSectorKeySet.has(`${toDateText(row.trade_date)}|${row.sector_code}`));
 }
 
 async function deleteHistoricalPredictions(client, modelType, modelVersion, cutoffDate) {
@@ -173,7 +208,7 @@ async function insertStockPredictionBatch(client, rows) {
 
   const values = [];
   const placeholders = rows.map((row, index) => {
-    const offset = index * 8;
+    const offset = index * 15;
     values.push(
       row.prediction_date,
       row.ticker,
@@ -183,8 +218,15 @@ async function insertStockPredictionBatch(client, rows) {
       row.probability,
       row.score,
       row.rank,
+      row.strategy_type ?? "neutral",
+      row.strategy_rank ?? null,
+      row.strategy_reason ?? null,
+      row.pre_filter_status ?? "pass",
+      row.financial_judgement ?? "unavailable",
+      row.financial_risk_score ?? null,
+      row.financial_reason_summary ?? null,
     );
-    return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, current_timestamp)`;
+    return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9}, $${offset + 10}, $${offset + 11}, $${offset + 12}, $${offset + 13}, $${offset + 14}, $${offset + 15}, current_timestamp)`;
   });
 
   await client.query(
@@ -198,6 +240,13 @@ async function insertStockPredictionBatch(client, rows) {
         probability,
         score,
         rank,
+        strategy_type,
+        strategy_rank,
+        strategy_reason,
+        pre_filter_status,
+        financial_judgement,
+        financial_risk_score,
+        financial_reason_summary,
         created_at
       )
       values ${placeholders.join(", ")}
@@ -207,13 +256,20 @@ async function insertStockPredictionBatch(client, rows) {
           probability = excluded.probability,
           score = excluded.score,
           rank = excluded.rank,
+          strategy_type = excluded.strategy_type,
+          strategy_rank = excluded.strategy_rank,
+          strategy_reason = excluded.strategy_reason,
+          pre_filter_status = excluded.pre_filter_status,
+          financial_judgement = excluded.financial_judgement,
+          financial_risk_score = excluded.financial_risk_score,
+          financial_reason_summary = excluded.financial_reason_summary,
           created_at = current_timestamp
     `,
     values,
   );
 }
 
-async function evaluateModelHistory(client, modelRow, options = {}) {
+async function evaluateModelHistory(client, modelRow) {
   const modelType = modelRow.model_type;
   const modelVersion = modelRow.model_version;
   const metadata = modelRow.metadata ?? {};
@@ -228,10 +284,7 @@ async function evaluateModelHistory(client, modelRow, options = {}) {
     };
   }
 
-  let featureRows = await getHistoricalPredictionFeatureRows(client, modelType);
-  if (modelType === "stock" && options.selectedSectorKeySet instanceof Set) {
-    featureRows = filterStockRowsBySelectedSectors(featureRows, options.selectedSectorKeySet);
-  }
+  const featureRows = await getHistoricalPredictionFeatureRows(client, modelType);
   if (featureRows.length === 0) {
     return {
       modelType,
@@ -252,9 +305,21 @@ async function evaluateModelHistory(client, modelRow, options = {}) {
       model_version: modelVersion,
       probability: predictProbability(model, row),
     })),
+    modelType,
   );
+  const enrichedRows = modelType === "stock"
+    ? groupRankedRowsByStrategy(rankedRows.map((row) => {
+      const strategy = classifyStockStrategy(row);
+      return {
+        ...row,
+        strategy_type: strategy.strategyType,
+        strategy_reason: strategy.strategyReason,
+        strategy_score_adjustment: strategy.scoreAdjustment,
+      };
+    }))
+    : rankedRows;
 
-  const batches = chunk(rankedRows, 500);
+  const batches = chunk(enrichedRows, 500);
   for (const batch of batches) {
     if (modelType === "sector") {
       await insertSectorPredictionBatch(client, batch);
@@ -269,53 +334,62 @@ async function evaluateModelHistory(client, modelRow, options = {}) {
     status: "completed",
     predictionDateFrom,
     predictionDateTo,
-    rows: rankedRows.length,
+    rows: enrichedRows.length,
     dates: new Set(featureRows.map((row) => toDateText(row.trade_date))).size,
-    rankedRows,
+    rankedRows: enrichedRows,
   };
 }
 
 async function run() {
   const result = await withClient(async (client) => {
-    const models = await getActiveModels(client);
-    const outputs = [];
-    const sectorModelRow = models.find((row) => row.model_type === "sector");
-    const stockModelRow = models.find((row) => row.model_type === "stock");
-    let selectedSectorKeySet = null;
+    return withAdvisoryLock(client, PREDICTION_WRITE_LOCK_KEY, async () => {
+      const models = await getActiveModels(client);
+      const outputs = [];
+      const sectorModelRow = models.find((row) => row.model_type === "sector");
+      const stockModelRow = models.find((row) => row.model_type === "stock");
+      let sectorWindow = null;
+      let stockWindow = null;
 
-    if (sectorModelRow) {
-      const sectorOutput = await evaluateModelHistory(client, sectorModelRow);
-      outputs.push({
-        ...sectorOutput,
-        rankedRows: undefined,
-      });
-      if (sectorOutput.status === "completed") {
-        selectedSectorKeySet = buildSelectedSectorKeySetFromRankedRows(
-          sectorOutput.rankedRows,
-          STOCK_PREDICTION_TOP_SECTOR_COUNT,
-        );
-      }
-    }
-
-    if (stockModelRow) {
-      if (!(selectedSectorKeySet instanceof Set) || selectedSectorKeySet.size === 0) {
+      if (sectorModelRow) {
+        const sectorOutput = await withDeadlockRetry(() => evaluateModelHistory(client, sectorModelRow));
+        sectorWindow = sectorOutput.status === "completed"
+          ? {
+            from: sectorOutput.predictionDateFrom,
+            to: sectorOutput.predictionDateTo,
+            modelVersion: sectorModelRow.model_version,
+          }
+          : null;
         outputs.push({
-          modelType: "stock",
-          modelVersion: stockModelRow.model_version,
-          status: "skipped",
-          reason: "No selected sectors available from sector evaluation.",
+          ...sectorOutput,
+          rankedRows: undefined,
         });
-      } else {
-        const stockOutput = await evaluateModelHistory(client, stockModelRow, { selectedSectorKeySet });
+      }
+
+      if (stockModelRow) {
+        const stockOutput = await withDeadlockRetry(() => evaluateModelHistory(client, stockModelRow));
+        stockWindow = stockOutput.status === "completed"
+          ? {
+            from: stockOutput.predictionDateFrom,
+            to: stockOutput.predictionDateTo,
+            modelVersion: stockModelRow.model_version,
+          }
+          : null;
         outputs.push({
           ...stockOutput,
           rankedRows: undefined,
         });
       }
-    }
 
-    await refreshPredictionEvaluations(client);
-    return outputs;
+      await withDeadlockRetry(() => refreshPredictionEvaluations(client, {
+        sectorDateFrom: sectorWindow?.from ?? null,
+        sectorDateTo: sectorWindow?.to ?? null,
+        sectorModelVersion: sectorWindow?.modelVersion ?? null,
+        stockDateFrom: stockWindow?.from ?? null,
+        stockDateTo: stockWindow?.to ?? null,
+        stockModelVersion: stockWindow?.modelVersion ?? null,
+      }));
+      return outputs;
+    });
   });
 
   console.log(JSON.stringify(result, null, 2));

@@ -52,8 +52,15 @@ export type TopStockPrediction = {
   sectorName: string | null;
   probability: number;
   rank: number;
+  strategyType: string | null;
+  strategyRank: number | null;
+  strategyReason: string | null;
   previousRank: number | null;
   modelVersion: string;
+  preFilterStatus: string | null;
+  financialJudgement: string | null;
+  financialRiskScore: number | null;
+  financialReasonSummary: string | null;
 };
 
 export type CurrentSectorStockRow = {
@@ -74,6 +81,10 @@ export type PredictedSectorStockRow = {
   sectorName: string | null;
   rank: number;
   probability: number;
+  preFilterStatus: string | null;
+  financialJudgement: string | null;
+  financialRiskScore: number | null;
+  financialReasonSummary: string | null;
 };
 
 export type PerformanceRow = {
@@ -165,6 +176,27 @@ export type ModelAdjustmentLogRow = {
   appliedAt: string;
 };
 
+export type MacroStatus = {
+  latestTradeDate: string | null;
+  indicatorRows: number;
+  distinctIndicators: number;
+  eventRows: number;
+  riskRegime: string | null;
+  liquidityRegime: string | null;
+  usdkrwReturn1d: number | null;
+  dxyReturn5d: number | null;
+  krTermSpread: number | null;
+  usTermSpread: number | null;
+  wtiReturn5d: number | null;
+  goldReturn5d: number | null;
+  copperReturn5d: number | null;
+  chinaProxyReturn1d: number | null;
+  chinaProxyReturn5d: number | null;
+  soxReturn1d: number | null;
+  vixClose: number | null;
+  vixReturn1d: number | null;
+};
+
 export type MonitoringOverview = {
   dataStatus: {
     latestStockTradeDate: string | null;
@@ -182,10 +214,19 @@ export type MonitoringOverview = {
   currentSectors: CurrentSectorStatusRow[];
   topSectors: TopSectorPrediction[];
   topStocks: TopStockPrediction[];
+  trendStocks: TopStockPrediction[];
+  reboundStocks: TopStockPrediction[];
+  neutralStocks: TopStockPrediction[];
+  stockStrategyCounts: {
+    trend: number;
+    rebound: number;
+    neutral: number;
+  };
   performance: PerformanceRow[];
   predictionHistory: PredictionHistoryRow[];
   currentPolicies: CurrentPolicyItem[];
   latestAdjustments: ModelAdjustmentLogRow[];
+  macroStatus: MacroStatus;
 };
 
 export type SectorTrendPoint = {
@@ -256,4 +297,58 @@ export function formatRankChange(currentRank: number, previousRank: number | nul
   }
 
   return delta > 0 ? `up ${delta}` : `down ${Math.abs(delta)}`;
+}
+
+export function getFinancialJudgementLabel(value: string | null | undefined) {
+  switch (value) {
+    case "pass":
+      return "Finance Pass";
+    case "review":
+      return "Finance Review";
+    case "reject":
+      return "Finance Reject";
+    case "unavailable":
+      return "Finance N/A";
+    default:
+      return "Finance N/A";
+  }
+}
+
+export function getFinancialJudgementTone(value: string | null | undefined) {
+  switch (value) {
+    case "pass":
+      return "pass";
+    case "review":
+      return "review";
+    case "reject":
+      return "reject";
+    case "unavailable":
+      return "unavailable";
+    default:
+      return "unavailable";
+  }
+}
+
+export function formatFinancialRiskScore(value: number | null | undefined) {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return null;
+  }
+
+  return Math.round(value);
+}
+
+export function formatFinancialReasonSummary(value: string | null | undefined) {
+  if (!value) {
+    return null;
+  }
+
+  return String(value)
+    .replace("二쇱슂 ?щТ 寃쎄퀬 ?놁쓬", "주요 재무 경고 없음")
+    .replace("?댁옄蹂댁긽諛곗쑉 遺議?", "이자보상배율 부족")
+    .replace("遺梨꾨퉬???믪쓬", "부채비율 높음")
+    .replace("?좊룞鍮꾩쑉 ??쓬", "유동비율 낮음")
+    .replace("?뱀쥖鍮꾩쑉 ??쓬", "당좌비율 낮음")
+    .replace("?꾩쟻 ?댁씡?щ젰 痍⑥빟", "누적 이익여력 취약")
+    .replace("?곸뾽二쇨린 ?κ린", "영업주기 장기")
+    .replace("?섏씡??異붽? ?뺤씤 ?꾩슂", "수익성 추가 확인 필요");
 }

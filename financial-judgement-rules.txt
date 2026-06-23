@@ -1,0 +1,367 @@
+Financial Judgement Rules
+
+Purpose
+- Convert raw financial ratios into interpretable stock judgement.
+- Use the result in 3 stages:
+  1. Pre-filter: remove financially dangerous names before model scoring.
+  2. Post-check: grade model-selected names as pass/review/reject.
+  3. Future feature use: optionally feed some scores back into the model.
+
+Principles
+- Short-horizon prediction still needs market/tape signals first.
+- Financial logic should mainly remove structural losers and highlight quality.
+- Use simple threshold logic first, then extend by sector-specific rules later.
+
+
+[1. Decision Structure]
+
+Each stock gets 4 layers of judgement:
+
+1. Hard Reject
+- Immediate exclusion candidates.
+- Financial structure is too weak to trust even if model probability is high.
+
+2. Risk Warning
+- Not immediate reject, but needs caution.
+- Candidate can remain in list with reduced confidence.
+
+3. Positive Quality Signal
+- Financial structure supports long bias.
+- Candidate deserves confidence uplift in final review.
+
+4. Final Judgement
+- `pass`
+- `review`
+- `reject`
+
+
+[2. Metric Groups]
+
+A. Capital Structure
+- capital_retention_ratio
+- capital_surplus_to_borrowings_ratio
+- debt_to_equity_ratio
+- effective_interest_rate
+
+B. Liquidity / Solvency
+- current_ratio
+- quick_ratio
+- interest_coverage_ratio
+
+C. Working Capital Efficiency
+- payables_turnover
+- receivables_turnover
+- inventory_turnover
+- operating_cycle_days
+- asset_turnover
+
+D. Profitability
+- gross_margin
+- operating_margin
+- net_margin
+- roe
+
+E. Valuation
+- book_to_market
+- earnings_yield
+- ev_to_ebitda
+
+
+[3. Hard Reject Rules]
+
+If any of these are true, pre_filter_status should become `reject`.
+
+R1. Structural capital weakness
+- capital_retention_ratio < -0.25
+Meaning:
+- retained profits + OCI are clearly negative relative to paid-in capital.
+- Business likely destroyed accumulated capital.
+
+R2. Severe insolvency risk
+- current_ratio < 0.7
+or
+- quick_ratio < 0.5
+Meaning:
+- near-term liabilities are too large relative to liquid assets.
+
+R3. Debt burden likely unmanageable
+- debt_to_equity_ratio > 3.0
+Meaning:
+- capital structure too leveraged for general use.
+
+R4. Interest cannot be covered by operations
+- interest_coverage_ratio < 1.0
+Meaning:
+- operating income does not cover interest expense.
+
+R5. Deeply loss-making core business
+- operating_margin < -0.10
+and
+- net_margin < -0.10
+Meaning:
+- both operating layer and bottom line are materially damaged.
+
+R6. ROE strongly negative
+- roe < -0.10
+Meaning:
+- equity is being destroyed quickly.
+
+
+[4. Risk Warning Rules]
+
+If hard reject is not triggered, but these occur, mark warning flags.
+
+W1. Thin liquidity
+- 0.7 <= current_ratio < 1.0
+
+W2. Thin quick liquidity
+- 0.5 <= quick_ratio < 1.0
+
+W3. High leverage
+- 2.0 < debt_to_equity_ratio <= 3.0
+
+W4. Weak interest coverage
+- 1.0 <= interest_coverage_ratio < 2.0
+
+W5. Weak retained capital
+- -0.25 <= capital_retention_ratio < 0
+
+W6. Long operating cycle
+- operating_cycle_days > 180
+
+W7. Weak profitability
+- operating_margin < 0.03
+or
+- roe < 0.05
+
+W8. Expensive + weak quality
+- earnings_yield < 0.02
+and
+- operating_margin < 0.05
+
+
+[5. Positive Quality Rules]
+
+These are not automatic buy signals. They strengthen confidence.
+
+P1. Strong retained capital
+- capital_retention_ratio >= 0.5
+
+P2. Conservative balance sheet
+- debt_to_equity_ratio <= 1.0
+
+P3. Healthy liquidity
+- current_ratio >= 1.5
+and
+- quick_ratio >= 1.0
+
+P4. Strong debt service
+- interest_coverage_ratio >= 4.0
+
+P5. Strong business profitability
+- operating_margin >= 0.10
+
+P6. Strong equity efficiency
+- roe >= 0.12
+
+P7. Efficient asset use
+- asset_turnover >= 0.8
+
+P8. Attractive valuation
+- book_to_market >= 0.8
+or
+- earnings_yield >= 0.08
+or
+- ev_to_ebitda <= 8
+
+
+[6. Working Capital Interpretation Rules]
+
+These should not be treated with one absolute threshold for all sectors later.
+For now use general interpretation.
+
+T1. receivables_turnover
+- Higher is generally better.
+- If receivables_turnover falls sharply while revenue is flat/up:
+  mark warning.
+
+T2. inventory_turnover
+- Higher is generally better.
+- If inventory_turnover is very low and operating_margin is declining:
+  mark warning.
+
+T3. payables_turnover
+- Too high can mean weak supplier credit.
+- Too low can mean stretched payments.
+- For now:
+  use only as a soft review metric, not reject metric.
+
+T4. operating_cycle_days
+- Lower is generally better.
+- > 180 => warning
+- > 270 => severe warning
+
+
+[7. Composite Scoring]
+
+Use 0-100.
+
+7-1. Balance Sheet Quality Score
+Components:
+- current_ratio
+- quick_ratio
+- debt_to_equity_ratio
+- capital_retention_ratio
+- interest_coverage_ratio
+
+Suggested weights:
+- current_ratio: 20
+- quick_ratio: 15
+- debt_to_equity_ratio: 25
+- capital_retention_ratio: 20
+- interest_coverage_ratio: 20
+
+7-2. Operating Efficiency Score
+Components:
+- receivables_turnover
+- inventory_turnover
+- operating_cycle_days
+- asset_turnover
+
+Suggested weights:
+- receivables_turnover: 20
+- inventory_turnover: 20
+- operating_cycle_days: 30
+- asset_turnover: 30
+
+7-3. Profitability Quality Score
+Components:
+- gross_margin
+- operating_margin
+- net_margin
+- roe
+
+Suggested weights:
+- gross_margin: 20
+- operating_margin: 30
+- net_margin: 20
+- roe: 30
+
+7-4. Valuation Score
+Components:
+- book_to_market
+- earnings_yield
+- ev_to_ebitda
+
+Suggested weights:
+- book_to_market: 30
+- earnings_yield: 40
+- ev_to_ebitda: 30
+
+
+[8. Final Judgement Logic]
+
+Step 1. Hard Reject Check
+- If any hard reject rule matches:
+  pre_filter_status = reject
+  financial_judgement = reject
+
+Step 2. Warning Count
+- Count warning flags.
+
+Step 3. Positive Count
+- Count positive signals.
+
+Step 4. Final Grade
+
+Case A. Pass
+- no hard reject
+- warning_count <= 1
+- profitability_quality_score >= 55
+- balance_sheet_quality_score >= 55
+- positive_count >= 2
+
+Case B. Review
+- no hard reject
+- warning_count between 2 and 4
+or
+- one of profitability / balance sheet score is between 40 and 55
+
+Case C. Reject
+- hard reject
+or
+- warning_count >= 5
+or
+- profitability_quality_score < 35
+and
+- balance_sheet_quality_score < 35
+
+
+[9. Confidence Adjustment for Model Output]
+
+Do not overwrite model probability.
+Instead create a final review layer.
+
+Suggested interpretation:
+
+- model high + financial pass
+  => strong candidate
+
+- model high + financial review
+  => tradable but caution
+
+- model high + financial reject
+  => drop from execution list
+
+Optional later:
+- final_score = model_score * financial_multiplier
+
+Example multiplier:
+- pass: 1.00
+- review: 0.85
+- reject: 0.00
+
+
+[10. Sector-Specific Future Refinement]
+
+These should be added later.
+
+Examples:
+- biotech:
+  profitability thresholds should be looser
+- banks / insurers:
+  debt_to_equity logic should be different
+- retail / consumer:
+  inventory_turnover matters more
+- heavy industry:
+  current_ratio alone is less informative than interest coverage + operating cash flow
+
+For now use one common rule set and tag later for sector overrides.
+
+
+[11. Immediate Implementation Recommendation]
+
+Phase 1
+- Hard reject:
+  capital_retention_ratio
+  current_ratio
+  quick_ratio
+  debt_to_equity_ratio
+  interest_coverage_ratio
+  operating_margin
+  roe
+
+Phase 2
+- Review/pass scoring:
+  operating_cycle_days
+  asset_turnover
+  gross_margin
+  net_margin
+  book_to_market
+  earnings_yield
+  ev_to_ebitda
+
+Phase 3
+- Sector-specific overrides
+- Trend-delta logic quarter-over-quarter
+- Financial score multiplier on model output

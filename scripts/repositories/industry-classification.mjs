@@ -19,9 +19,8 @@ export async function upsertIndustryClassificationRows(client, rows) {
         set is_current = 0,
             effective_to = $3::date - interval '1 day'
         where ticker = $1
-          and source = $2
           and is_current = 1
-          and effective_from <> $3::date
+          and (source <> $2 or effective_from <> $3::date)
       `,
       [row.ticker, row.source, row.effective_from],
     );
