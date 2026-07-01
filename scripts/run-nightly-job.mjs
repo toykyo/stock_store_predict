@@ -179,6 +179,42 @@ function runNodeScript(args) {
   });
 }
 
+function formatElapsedMs(elapsedMs) {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+    return "unknown";
+  }
+
+  const totalSeconds = Math.floor(elapsedMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+
+  if (minutes > 0) {
+    return `${minutes}m ${seconds}s`;
+  }
+
+  return `${seconds}s`;
+}
+
+async function runNightlyStep(name, args) {
+  const startedAt = Date.now();
+  console.log(`[nightly] step:start ${name} args=${args.join(" ")}`);
+
+  try {
+    await runNodeScript(args);
+    const elapsedMs = Date.now() - startedAt;
+    console.log(`[nightly] step:done ${name} elapsed=${formatElapsedMs(elapsedMs)}`);
+  } catch (error) {
+    const elapsedMs = Date.now() - startedAt;
+    console.error(`[nightly] step:failed ${name} elapsed=${formatElapsedMs(elapsedMs)}`);
+    throw error;
+  }
+}
+
 async function main() {
   requireEnv("DATABASE_URL");
 
@@ -199,16 +235,24 @@ async function main() {
   }
 
   if (fromDate <= toDate) {
-    await runNodeScript(["scripts/run-krx-batch.mjs", "--mode", "backfill", "--from", fromDate, "--to", toDate]);
+    await runNightlyStep("run-krx-batch", [
+      "scripts/run-krx-batch.mjs",
+      "--mode",
+      "backfill",
+      "--from",
+      fromDate,
+      "--to",
+      toDate,
+    ]);
   } else {
     console.log("[nightly] no collectible stock date in range. Skipping backfill.");
   }
 
-  await runNodeScript(["scripts/train-baseline-models.mjs"]);
-  await runNodeScript(["scripts/evaluate-models.mjs"]);
-  await runNodeScript(["scripts/run-predictions.mjs"]);
+  await runNightlyStep("train-baseline-models", ["scripts/train-baseline-models.mjs"]);
+  await runNightlyStep("run-evaluate-resume", ["scripts/run-evaluate-resume.mjs"]);
+  await runNightlyStep("run-predictions", ["scripts/run-predictions.mjs"]);
   try {
-    await runNodeScript(["scripts/run-stock-weight-simulations.mjs"]);
+    await runNightlyStep("run-stock-weight-simulations", ["scripts/run-stock-weight-simulations.mjs"]);
   } catch (error) {
     console.warn("[nightly] stock weight simulation failed");
     console.warn(error instanceof Error ? error.message : String(error));

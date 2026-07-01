@@ -88,6 +88,9 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists peer_asml_return_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists peer_mu_return_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists semiconductor_peer_avg_return_1d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_peer_avg_return_3d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_peer_avg_return_5d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_peer_excess_vs_sox_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists gold_return_5d_x_defensive numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists copper_return_5d_x_industrial numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists china_proxy_return_5d_x_china_sensitive numeric(12, 6);
@@ -96,6 +99,7 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists matched_by_override smallint not null default 0;
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_flag numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_memory_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_foundry_flag numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_equipment_flag numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_material_flag numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_osat_flag numeric(12, 6);
@@ -109,6 +113,20 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists semiconductor_peer_avg_return_3d_x_subgroup_semiconductor numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists semiconductor_peer_avg_return_5d_x_subgroup_semiconductor numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_return_5d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_program_net_buy_ratio_1d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_foreign_ownership_change_1d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists foreign_ownership_change_1d_x_subgroup_memory numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists program_net_buy_ratio_1d_x_subgroup_equipment numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists usdkrw_return_1d_x_subgroup_material numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists nasdaq_return_1d_x_subgroup_osat numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists sox_return_1d_x_subgroup_test numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists peer_tsm_return_1d_x_subgroup_foundry_logic numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists nasdaq_return_1d_x_subgroup_foundry_logic numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists usdkrw_return_1d_x_subgroup_foundry_logic numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists investor_net_buy_foreign_ratio_5d_x_subgroup_foundry_logic numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists relative_strength_vs_sector_20d_x_subgroup_foundry_logic numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists stock_rank_in_sector_by_return_5d_x_subgroup_foundry_logic numeric(12, 6);
   `);
 }
 
@@ -225,14 +243,14 @@ export async function rebuildFeatureAndTargetTables(client) {
         semiconductor_peer_avg_return_3d,
         semiconductor_peer_avg_return_5d,
         semiconductor_peer_excess_vs_sox_1d,
-        gold_return_5d_x_defensive,
-        copper_return_5d_x_industrial,
-        china_proxy_return_5d_x_china_sensitive,
         nasdaq_return_1d,
         sox_return_1d,
         sp500_return_1d,
         vix_close,
         vix_return_1d,
+        gold_return_5d_x_defensive,
+        copper_return_5d_x_industrial,
+        china_proxy_return_5d_x_china_sensitive,
         sox_return_1d_x_semiconductor,
         nasdaq_return_1d_x_semiconductor,
         usdkrw_return_1d_x_export_electronics,
@@ -678,11 +696,15 @@ export async function rebuildFeatureAndTargetTables(client) {
       peer_asml_return_1d,
       peer_mu_return_1d,
       semiconductor_peer_avg_return_1d,
+      semiconductor_peer_avg_return_3d,
+      semiconductor_peer_avg_return_5d,
+      semiconductor_peer_excess_vs_sox_1d,
       gold_return_5d_x_defensive,
       copper_return_5d_x_industrial,
       china_proxy_return_5d_x_china_sensitive,
       subgroup_semiconductor_flag,
       subgroup_semiconductor_memory_flag,
+      subgroup_semiconductor_foundry_flag,
       subgroup_semiconductor_equipment_flag,
       subgroup_semiconductor_material_flag,
       subgroup_semiconductor_osat_flag,
@@ -696,6 +718,20 @@ export async function rebuildFeatureAndTargetTables(client) {
       semiconductor_peer_avg_return_3d_x_subgroup_semiconductor,
       semiconductor_peer_avg_return_5d_x_subgroup_semiconductor,
       semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor,
+      subgroup_rank_by_return_5d,
+      subgroup_rank_by_program_net_buy_ratio_1d,
+      subgroup_rank_by_foreign_ownership_change_1d,
+      foreign_ownership_change_1d_x_subgroup_memory,
+      program_net_buy_ratio_1d_x_subgroup_equipment,
+      usdkrw_return_1d_x_subgroup_material,
+      nasdaq_return_1d_x_subgroup_osat,
+      sox_return_1d_x_subgroup_test,
+      peer_tsm_return_1d_x_subgroup_foundry_logic,
+      nasdaq_return_1d_x_subgroup_foundry_logic,
+      usdkrw_return_1d_x_subgroup_foundry_logic,
+      investor_net_buy_foreign_ratio_5d_x_subgroup_foundry_logic,
+      relative_strength_vs_sector_20d_x_subgroup_foundry_logic,
+      stock_rank_in_sector_by_return_5d_x_subgroup_foundry_logic,
       nasdaq_return_1d,
       sox_return_1d,
       sp500_return_1d,
@@ -920,11 +956,15 @@ export async function rebuildFeatureAndTargetTables(client) {
       sf.peer_asml_return_1d,
       sf.peer_mu_return_1d,
       sf.semiconductor_peer_avg_return_1d,
+      sf.semiconductor_peer_avg_return_3d,
+      sf.semiconductor_peer_avg_return_5d,
+      sf.semiconductor_peer_excess_vs_sox_1d,
       sf.gold_return_5d_x_defensive,
       sf.copper_return_5d_x_industrial,
       sf.china_proxy_return_5d_x_china_sensitive,
       case when sg.subgroup_key like 'semiconductor_%' then 1::numeric else 0::numeric end as subgroup_semiconductor_flag,
       case when sg.subgroup_key = 'semiconductor_memory' then 1::numeric else 0::numeric end as subgroup_semiconductor_memory_flag,
+      case when sg.subgroup_key = 'semiconductor_foundry_logic' then 1::numeric else 0::numeric end as subgroup_semiconductor_foundry_flag,
       case when sg.subgroup_key in ('semiconductor_equipment_frontend', 'semiconductor_equipment_backend') then 1::numeric else 0::numeric end as subgroup_semiconductor_equipment_flag,
       case when sg.subgroup_key = 'semiconductor_material' then 1::numeric else 0::numeric end as subgroup_semiconductor_material_flag,
       case when sg.subgroup_key = 'semiconductor_osat_package' then 1::numeric else 0::numeric end as subgroup_semiconductor_osat_flag,
@@ -954,6 +994,106 @@ export async function rebuildFeatureAndTargetTables(client) {
         when sg.subgroup_key like 'semiconductor_%' then coalesce(sf.semiconductor_peer_excess_vs_sox_1d, 0::numeric)
         else 0::numeric
       end as semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor,
+      case
+        when sg.subgroup_key like 'semiconductor_%' and count(*) over (partition by s.trade_date, sg.subgroup_key) = 1 then 1::numeric
+        when sg.subgroup_key like 'semiconductor_%' then 1 - percent_rank() over (
+          partition by s.trade_date, sg.subgroup_key
+          order by (s.close_price / nullif(s.close_lag5, 0) - 1) desc nulls last
+        )
+        else 0::numeric
+      end as subgroup_rank_by_return_5d,
+      case
+        when sg.subgroup_key like 'semiconductor_%' and count(*) over (partition by s.trade_date, sg.subgroup_key) = 1 then 1::numeric
+        when sg.subgroup_key like 'semiconductor_%' then 1 - percent_rank() over (
+          partition by s.trade_date, sg.subgroup_key
+          order by (
+            case
+              when coalesce(s.trading_value, 0) = 0 or s.program_net_buy_amt_mil is null then null
+              else (s.program_net_buy_amt_mil * 1000000.0) / s.trading_value
+            end
+          ) desc nulls last
+        )
+        else 0::numeric
+      end as subgroup_rank_by_program_net_buy_ratio_1d,
+      case
+        when sg.subgroup_key like 'semiconductor_%' and count(*) over (partition by s.trade_date, sg.subgroup_key) = 1 then 1::numeric
+        when sg.subgroup_key like 'semiconductor_%' then 1 - percent_rank() over (
+          partition by s.trade_date, sg.subgroup_key
+          order by (
+            case
+              when s.foreign_ownership_rate_lag1 is null then null
+              else s.foreign_ownership_rate - s.foreign_ownership_rate_lag1
+            end
+          ) desc nulls last
+        )
+        else 0::numeric
+      end as subgroup_rank_by_foreign_ownership_change_1d,
+      case
+        when sg.subgroup_key = 'semiconductor_memory' then coalesce(s.foreign_ownership_rate - s.foreign_ownership_rate_lag1, 0::numeric)
+        else 0::numeric
+      end as foreign_ownership_change_1d_x_subgroup_memory,
+      case
+        when sg.subgroup_key in ('semiconductor_equipment_frontend', 'semiconductor_equipment_backend')
+         and coalesce(s.trading_value, 0) <> 0
+         and s.program_net_buy_amt_mil is not null
+          then (s.program_net_buy_amt_mil * 1000000.0) / s.trading_value
+        else 0::numeric
+      end as program_net_buy_ratio_1d_x_subgroup_equipment,
+      case
+        when sg.subgroup_key = 'semiconductor_material' then coalesce(sf.usdkrw_return_1d, 0::numeric)
+        else 0::numeric
+      end as usdkrw_return_1d_x_subgroup_material,
+      case
+        when sg.subgroup_key = 'semiconductor_osat_package' then coalesce(sf.nasdaq_return_1d, 0::numeric)
+        else 0::numeric
+      end as nasdaq_return_1d_x_subgroup_osat,
+      case
+        when sg.subgroup_key = 'semiconductor_test_component' then coalesce(sf.sox_return_1d, 0::numeric)
+        else 0::numeric
+      end as sox_return_1d_x_subgroup_test,
+      case
+        when sg.subgroup_key = 'semiconductor_foundry_logic' then coalesce(sf.peer_tsm_return_1d, 0::numeric)
+        else 0::numeric
+      end as peer_tsm_return_1d_x_subgroup_foundry_logic,
+      case
+        when sg.subgroup_key = 'semiconductor_foundry_logic' then coalesce(sf.nasdaq_return_1d, 0::numeric)
+        else 0::numeric
+      end as nasdaq_return_1d_x_subgroup_foundry_logic,
+      case
+        when sg.subgroup_key = 'semiconductor_foundry_logic' then coalesce(sf.usdkrw_return_1d, 0::numeric)
+        else 0::numeric
+      end as usdkrw_return_1d_x_subgroup_foundry_logic,
+      case
+        when sg.subgroup_key = 'semiconductor_foundry_logic' and coalesce(s.market_cap, 0) <> 0
+          then coalesce(s.investor_net_buy_foreign_sum_5d::numeric / s.market_cap, 0::numeric)
+        else 0::numeric
+      end as investor_net_buy_foreign_ratio_5d_x_subgroup_foundry_logic,
+      case
+        when sg.subgroup_key = 'semiconductor_foundry_logic'
+          then coalesce(
+            case
+              when coalesce(s.close_lag20, 0) = 0 or sf.sector_return_20d is null then null
+              else (s.close_price / s.close_lag20 - 1) - sf.sector_return_20d
+            end,
+            0::numeric
+          )
+        else 0::numeric
+      end as relative_strength_vs_sector_20d_x_subgroup_foundry_logic,
+      case
+        when sg.subgroup_key = 'semiconductor_foundry_logic'
+          then coalesce(
+            case
+              when coalesce(s.close_lag5, 0) = 0 then null
+              when count(*) over (partition by s.trade_date, sf.sector_code) = 1 then 1::numeric
+              else 1 - percent_rank() over (
+                partition by s.trade_date, sf.sector_code
+                order by (s.close_price / s.close_lag5 - 1) desc nulls last
+              )
+            end,
+            0::numeric
+          )
+        else 0::numeric
+      end as stock_rank_in_sector_by_return_5d_x_subgroup_foundry_logic,
       sf.nasdaq_return_1d,
       sf.sox_return_1d,
       sf.sp500_return_1d,
@@ -1239,6 +1379,7 @@ export async function getTrainingDataset(client, modelType) {
       f.matched_by_override,
       f.subgroup_semiconductor_flag,
       f.subgroup_semiconductor_memory_flag,
+      f.subgroup_semiconductor_foundry_flag,
       f.subgroup_semiconductor_equipment_flag,
       f.subgroup_semiconductor_material_flag,
       f.subgroup_semiconductor_osat_flag,
@@ -1252,6 +1393,20 @@ export async function getTrainingDataset(client, modelType) {
       f.semiconductor_peer_avg_return_3d_x_subgroup_semiconductor,
       f.semiconductor_peer_avg_return_5d_x_subgroup_semiconductor,
       f.semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor,
+      f.subgroup_rank_by_return_5d,
+      f.subgroup_rank_by_program_net_buy_ratio_1d,
+      f.subgroup_rank_by_foreign_ownership_change_1d,
+      f.foreign_ownership_change_1d_x_subgroup_memory,
+      f.program_net_buy_ratio_1d_x_subgroup_equipment,
+      f.usdkrw_return_1d_x_subgroup_material,
+      f.nasdaq_return_1d_x_subgroup_osat,
+      f.sox_return_1d_x_subgroup_test,
+      f.peer_tsm_return_1d_x_subgroup_foundry_logic,
+      f.nasdaq_return_1d_x_subgroup_foundry_logic,
+      f.usdkrw_return_1d_x_subgroup_foundry_logic,
+      f.investor_net_buy_foreign_ratio_5d_x_subgroup_foundry_logic,
+      f.relative_strength_vs_sector_20d_x_subgroup_foundry_logic,
+      f.stock_rank_in_sector_by_return_5d_x_subgroup_foundry_logic,
       f.nasdaq_return_1d,
       f.sox_return_1d,
       f.sp500_return_1d,
@@ -1325,7 +1480,50 @@ export async function getLatestPredictionFeatureRows(client, modelType) {
   return rows;
 }
 
-export async function getHistoricalPredictionFeatureRows(client, modelType) {
+export async function getHistoricalPredictionDates(client, modelType, options = {}) {
+  const dateFrom = options.dateFrom ?? null;
+  const dateTo = options.dateTo ?? null;
+
+  if (modelType === "sector") {
+    const { rows } = await client.query(`
+      select distinct f.trade_date
+      from sector_feature_daily f
+      join sector_target_daily t
+        on t.trade_date = f.trade_date
+       and t.sector_code = f.sector_code
+      where t.sector_return_5d_fwd is not null
+        and ($1::date is null or f.trade_date >= $1)
+        and ($2::date is null or f.trade_date <= $2)
+      order by f.trade_date
+    `, [dateFrom, dateTo]);
+    return rows.map((row) => row.trade_date);
+  }
+
+  const { rows } = await client.query(`
+    select distinct f.trade_date
+    from stock_feature_daily f
+    join stock_target_daily t
+      on t.trade_date = f.trade_date
+     and t.ticker = f.ticker
+    join stock_master m on m.ticker = f.ticker
+    left join stock_financial_asof_daily fa
+      on fa.trade_date = f.trade_date
+     and fa.ticker = f.ticker
+    where t.stock_return_5d_fwd is not null
+      and coalesce(fa.pre_filter_status, 'pass') <> 'reject'
+      and ($1::date is null or f.trade_date >= $1)
+      and ($2::date is null or f.trade_date <= $2)
+      ${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}
+      ${STOCK_MODEL_QUANT_FILTER_SQL}
+    order by f.trade_date
+  `, [dateFrom, dateTo]);
+  return rows.map((row) => row.trade_date);
+}
+
+export async function getHistoricalPredictionFeatureRows(client, modelType, options = {}) {
+  const dateFrom = options.dateFrom ?? null;
+  const dateTo = options.dateTo ?? null;
+
   if (modelType === "sector") {
     const { rows } = await client.query(`
       select f.*
@@ -1334,8 +1532,10 @@ export async function getHistoricalPredictionFeatureRows(client, modelType) {
         on t.trade_date = f.trade_date
        and t.sector_code = f.sector_code
       where t.sector_return_5d_fwd is not null
+        and ($1::date is null or f.trade_date >= $1)
+        and ($2::date is null or f.trade_date <= $2)
       order by f.trade_date, f.sector_code
-    `);
+    `, [dateFrom, dateTo]);
     return rows;
   }
 
@@ -1355,11 +1555,13 @@ export async function getHistoricalPredictionFeatureRows(client, modelType) {
       on fa.trade_date = f.trade_date
      and fa.ticker = f.ticker
     where t.stock_return_5d_fwd is not null
-    and coalesce(fa.pre_filter_status, 'pass') <> 'reject'
-    ${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}
-    ${STOCK_MODEL_QUANT_FILTER_SQL}
+      and coalesce(fa.pre_filter_status, 'pass') <> 'reject'
+      and ($1::date is null or f.trade_date >= $1)
+      and ($2::date is null or f.trade_date <= $2)
+      ${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}
+      ${STOCK_MODEL_QUANT_FILTER_SQL}
     order by f.trade_date, f.ticker
-  `);
+  `, [dateFrom, dateTo]);
   return rows;
 }
 

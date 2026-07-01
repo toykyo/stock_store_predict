@@ -383,3 +383,18 @@ Financial data pipeline status
 - DONE: stock_financial_asof_daily integration into stock prediction prefilter/post-judgement flow
 - PARTIAL: current financial coverage is still sparse, so most predicted stocks are marked pre_filter=pass and financial_judgement=unavailable
 - PARTIAL: full batch/nightly validation of the new financial steps is not yet observed end-to-end in persisted batch logs due command timeout during local verification
+
+[17. 2026-06-23 Semiconductor subgroup plan]
+
+- Added subgroup planning document: `docs/semiconductor-subgroup-parameter-plan.md`
+- Current implemented scope:
+  - subgroup classification seeds exist
+  - subgroup-only semiconductor interaction features exist
+  - Yahoo peer backfill exists
+- Current best validated stock model direction:
+  - keep semiconductor peer signals subgroup-only
+  - prefer simpler validated peer interaction over wider global peer injection
+- Next priority inside semiconductor:
+  - subgroup-internal ranking features from existing data
+  - subgroup-specific flow interactions from existing Kiwoom data
+  - external memory-cycle data such as DRAM / NAND / HBM proxies

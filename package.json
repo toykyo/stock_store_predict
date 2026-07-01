@@ -24,6 +24,7 @@
     "model:simulate:weights": "node --env-file=.env scripts/run-stock-weight-simulations.mjs",
     "model:predict": "node --env-file=.env scripts/run-predictions.mjs",
     "model:evaluate": "node --env-file=.env scripts/evaluate-models.mjs",
+    "model:evaluate:resume": "node --env-file=.env scripts/run-evaluate-resume.mjs",
     "china:check": "node --env-file=.env scripts/check-china-proxy-load.mjs",
     "job:nightly": "node --env-file=.env scripts/run-nightly-job.mjs",
     "industry:import": "node --env-file=.env scripts/import-industry-classification-csv.mjs",

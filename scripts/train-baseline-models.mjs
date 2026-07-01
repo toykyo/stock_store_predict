@@ -4,6 +4,7 @@ import { predictProbability, trainLogisticRegression } from "./lib/logistic-regr
 import { getTrainingDataset, saveModelRegistry, saveTrainingRun } from "./repositories/prediction-pipeline.mjs";
 
 const STOCK_PREDICTION_TOP_SECTOR_COUNT = 5;
+const DEFAULT_STOCK_EXCLUDED_GROUPS = ["us_equity_vol"];
 
 const FEATURE_SETS = {
   sector: [
@@ -131,6 +132,7 @@ const FEATURE_SETS = {
     "matched_by_override",
     "subgroup_semiconductor_flag",
     "subgroup_semiconductor_memory_flag",
+    "subgroup_semiconductor_foundry_flag",
     "subgroup_semiconductor_equipment_flag",
     "subgroup_semiconductor_material_flag",
     "subgroup_semiconductor_osat_flag",
@@ -144,6 +146,19 @@ const FEATURE_SETS = {
     "semiconductor_peer_avg_return_3d_x_subgroup_semiconductor",
     "semiconductor_peer_avg_return_5d_x_subgroup_semiconductor",
     "semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor",
+    "subgroup_rank_by_return_5d",
+    "subgroup_rank_by_program_net_buy_ratio_1d",
+    "subgroup_rank_by_foreign_ownership_change_1d",
+    "foreign_ownership_change_1d_x_subgroup_memory",
+    "program_net_buy_ratio_1d_x_subgroup_equipment",
+    "usdkrw_return_1d_x_subgroup_material",
+    "nasdaq_return_1d_x_subgroup_osat",
+    "sox_return_1d_x_subgroup_test",
+    "peer_tsm_return_1d_x_subgroup_foundry_logic",
+    "nasdaq_return_1d_x_subgroup_foundry_logic",
+    "usdkrw_return_1d_x_subgroup_foundry_logic",
+    "relative_strength_vs_sector_20d_x_subgroup_foundry_logic",
+    "stock_rank_in_sector_by_return_5d_x_subgroup_foundry_logic",
     "nasdaq_return_1d",
     "sox_return_1d",
     "sp500_return_1d",
@@ -186,6 +201,7 @@ const STOCK_FEATURE_GROUPS = {
     "matched_by_override",
     "subgroup_semiconductor_flag",
     "subgroup_semiconductor_memory_flag",
+    "subgroup_semiconductor_foundry_flag",
     "subgroup_semiconductor_equipment_flag",
     "subgroup_semiconductor_material_flag",
     "subgroup_semiconductor_osat_flag",
@@ -199,6 +215,30 @@ const STOCK_FEATURE_GROUPS = {
     "semiconductor_peer_avg_return_3d_x_subgroup_semiconductor",
     "semiconductor_peer_avg_return_5d_x_subgroup_semiconductor",
     "semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor",
+    "subgroup_rank_by_return_5d",
+    "subgroup_rank_by_program_net_buy_ratio_1d",
+    "subgroup_rank_by_foreign_ownership_change_1d",
+    "foreign_ownership_change_1d_x_subgroup_memory",
+    "program_net_buy_ratio_1d_x_subgroup_equipment",
+    "usdkrw_return_1d_x_subgroup_material",
+    "nasdaq_return_1d_x_subgroup_osat",
+    "sox_return_1d_x_subgroup_test",
+    "peer_tsm_return_1d_x_subgroup_foundry_logic",
+    "nasdaq_return_1d_x_subgroup_foundry_logic",
+    "usdkrw_return_1d_x_subgroup_foundry_logic",
+    "relative_strength_vs_sector_20d_x_subgroup_foundry_logic",
+    "stock_rank_in_sector_by_return_5d_x_subgroup_foundry_logic",
+  ],
+  us_equity_vol: [
+    "nasdaq_return_1d",
+    "sox_return_1d",
+    "sp500_return_1d",
+    "vix_close",
+    "vix_return_1d",
+    "sox_return_1d_x_subgroup_semiconductor",
+    "nasdaq_return_1d_x_subgroup_semiconductor",
+    "nasdaq_return_1d_x_subgroup_osat",
+    "sox_return_1d_x_subgroup_test",
   ],
 };
 
@@ -217,14 +257,10 @@ function parseFeatureGroupOverrides(name) {
 }
 
 function getStockFeatureCandidates() {
-  const excludedGroups = parseFeatureGroupOverrides("STOCK_FEATURE_EXCLUDE_GROUPS");
-  if (excludedGroups.length === 0) {
-    return {
-      candidates: FEATURE_SETS.stock,
-      excludedGroups: [],
-      excludedFeatures: [],
-    };
-  }
+  const excludedGroups = [...new Set([
+    ...DEFAULT_STOCK_EXCLUDED_GROUPS,
+    ...parseFeatureGroupOverrides("STOCK_FEATURE_EXCLUDE_GROUPS"),
+  ])];
 
   const excludedFeatures = [...new Set(
     excludedGroups.flatMap((group) => STOCK_FEATURE_GROUPS[group] ?? []),

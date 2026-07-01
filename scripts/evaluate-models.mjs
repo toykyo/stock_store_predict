@@ -3,6 +3,7 @@ import { predictProbability } from "./lib/logistic-regression.mjs";
 import { classifyStockStrategy, groupRankedRowsByStrategy } from "./lib/stock-strategy.mjs";
 import {
   getActiveModels,
+  getHistoricalPredictionDates,
   getHistoricalPredictionFeatureRows,
   refreshPredictionEvaluations,
 } from "./repositories/prediction-pipeline.mjs";
@@ -12,6 +13,45 @@ const STOCK_PROGRAM_TRADE_RATIO_ALPHA = 0.02;
 const STOCK_PROGRAM_NET_BUY_FEATURE = "program_net_buy_ratio_1d";
 const STOCK_PROGRAM_TRADE_RATIO_FEATURE = "program_trade_ratio_1d";
 const PREDICTION_WRITE_LOCK_KEY = 42011;
+const DATE_CHUNK_SIZE = {
+  sector: 120,
+  stock: 20,
+};
+
+function parseArgs(argv) {
+  const args = {
+    from: null,
+    to: null,
+    modelType: null,
+    maxDates: null,
+  };
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const raw = argv[index];
+    if (!raw.startsWith("--")) {
+      continue;
+    }
+
+    const withoutPrefix = raw.slice(2);
+    if (withoutPrefix.includes("=")) {
+      const [key, value] = withoutPrefix.split("=");
+      if ((key === "from" || key === "to" || key === "modelType" || key === "maxDates") && value) {
+        args[key] = value;
+      }
+      continue;
+    }
+
+    const key = withoutPrefix;
+    const next = argv[index + 1];
+    if ((key === "from" || key === "to" || key === "modelType" || key === "maxDates") && next && !next.startsWith("--")) {
+      args[key] = next;
+      index += 1;
+    }
+  }
+
+  args.maxDates = args.maxDates === null ? null : Number(args.maxDates);
+  return args;
+}
 
 function toDateText(value) {
   if (value instanceof Date) {
@@ -114,6 +154,36 @@ function rankRowsByDate(rows, modelType) {
   }
 
   return ranked;
+}
+
+function applyStockStrategiesByDate(rows) {
+  const grouped = new Map();
+
+  for (const row of rows) {
+    const predictionDate = row.prediction_date;
+    if (!grouped.has(predictionDate)) {
+      grouped.set(predictionDate, []);
+    }
+    grouped.get(predictionDate).push(row);
+  }
+
+  const output = [];
+  for (const groupRows of grouped.values()) {
+    const classified = groupRows.map((row) => {
+      const strategy = classifyStockStrategy(row);
+      return {
+        ...row,
+        strategy_type: strategy.strategyType,
+        strategy_reason: strategy.strategyReason,
+        strategy_score_adjustment: strategy.scoreAdjustment,
+      };
+    });
+
+    const reranked = rankRowsByDate(classified, "stock");
+    output.push(...groupRankedRowsByStrategy(reranked));
+  }
+
+  return output;
 }
 
 async function deleteHistoricalPredictions(client, modelType, modelVersion, cutoffDate) {
@@ -269,7 +339,60 @@ async function insertStockPredictionBatch(client, rows) {
   );
 }
 
+function addOneDay(dateText) {
+  const date = new Date(`${dateText}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+async function getEvaluationResumeWindow(client, modelType, modelVersion, cliArgs) {
+  const entityType = modelType === "sector" ? "sector" : "stock";
+  const predictionTable = modelType === "sector" ? "sector_prediction_daily" : "stock_prediction_daily";
+
+  const { rows } = await client.query(
+    `
+      select
+        (
+          select min(prediction_date)
+          from ${predictionTable}
+          where model_version = $1
+        ) as min_prediction_date,
+        (
+          select max(prediction_date)
+          from ${predictionTable}
+          where model_version = $1
+        ) as max_prediction_date,
+        (
+          select max(prediction_date)
+          from prediction_evaluation_daily
+          where model_version = $1
+            and entity_type = $2
+        ) as max_evaluated_date
+    `,
+    [modelVersion, entityType],
+  );
+
+  const row = rows[0] ?? {};
+  const minPredictionDate = toDateText(row.min_prediction_date);
+  const maxPredictionDate = toDateText(row.max_prediction_date);
+  const maxEvaluatedDate = toDateText(row.max_evaluated_date);
+
+  const dateFrom = cliArgs.from
+    ?? (maxEvaluatedDate ? addOneDay(maxEvaluatedDate) : minPredictionDate);
+  const dateTo = cliArgs.to ?? maxPredictionDate;
+
+  return {
+    minPredictionDate,
+    maxPredictionDate,
+    maxEvaluatedDate,
+    dateFrom,
+    dateTo,
+    isUpToDate: !dateFrom || !dateTo || dateFrom > dateTo,
+  };
+}
+
 async function evaluateModelHistory(client, modelRow) {
+  const cliArgs = parseArgs(process.argv.slice(2));
   const modelType = modelRow.model_type;
   const modelVersion = modelRow.model_version;
   const metadata = modelRow.metadata ?? {};
@@ -284,8 +407,28 @@ async function evaluateModelHistory(client, modelRow) {
     };
   }
 
-  const featureRows = await getHistoricalPredictionFeatureRows(client, modelType);
-  if (featureRows.length === 0) {
+  const resumeWindow = await getEvaluationResumeWindow(client, modelType, modelVersion, cliArgs);
+  if (resumeWindow.isUpToDate) {
+    return {
+      modelType,
+      modelVersion,
+      status: "skipped",
+      reason: "Evaluation is already up to date for this model.",
+      maxEvaluatedDate: resumeWindow.maxEvaluatedDate,
+      maxPredictionDate: resumeWindow.maxPredictionDate,
+    };
+  }
+
+  let predictionDates = await getHistoricalPredictionDates(client, modelType, {
+    dateFrom: resumeWindow.dateFrom,
+    dateTo: resumeWindow.dateTo,
+  });
+
+  if (Number.isFinite(cliArgs.maxDates) && cliArgs.maxDates > 0) {
+    predictionDates = predictionDates.slice(0, Math.floor(cliArgs.maxDates));
+  }
+
+  if (predictionDates.length === 0) {
     return {
       modelType,
       modelVersion,
@@ -294,38 +437,54 @@ async function evaluateModelHistory(client, modelRow) {
     };
   }
 
-  const cutoffDate = String(featureRows.at(-1).trade_date).slice(0, 10);
-  const predictionDateFrom = toDateText(featureRows[0].trade_date);
-  const predictionDateTo = toDateText(featureRows.at(-1).trade_date);
+  const predictionDateFrom = toDateText(predictionDates[0]);
+  const predictionDateTo = toDateText(predictionDates.at(-1));
   await deleteHistoricalPredictions(client, modelType, modelVersion, predictionDateTo);
+  const dateChunks = chunk(predictionDates, DATE_CHUNK_SIZE[modelType] ?? 20);
+  let insertedRowCount = 0;
 
-  const rankedRows = rankRowsByDate(
-    featureRows.map((row) => ({
+  for (const dateChunk of dateChunks) {
+    const featureRows = await getHistoricalPredictionFeatureRows(client, modelType, {
+      dateFrom: toDateText(dateChunk[0]),
+      dateTo: toDateText(dateChunk.at(-1)),
+    });
+
+    if (featureRows.length === 0) {
+      continue;
+    }
+
+    const scoredRows = featureRows.map((row) => ({
       ...row,
       model_version: modelVersion,
       probability: predictProbability(model, row),
-    })),
-    modelType,
-  );
-  const enrichedRows = modelType === "stock"
-    ? groupRankedRowsByStrategy(rankedRows.map((row) => {
-      const strategy = classifyStockStrategy(row);
-      return {
-        ...row,
-        strategy_type: strategy.strategyType,
-        strategy_reason: strategy.strategyReason,
-        strategy_score_adjustment: strategy.scoreAdjustment,
-      };
-    }))
-    : rankedRows;
+    }));
+    const rankedRows = rankRowsByDate(scoredRows, modelType);
+    const enrichedRows = modelType === "stock"
+      ? applyStockStrategiesByDate(rankedRows)
+      : rankedRows;
 
-  const batches = chunk(enrichedRows, 500);
-  for (const batch of batches) {
-    if (modelType === "sector") {
-      await insertSectorPredictionBatch(client, batch);
-    } else {
-      await insertStockPredictionBatch(client, batch);
+    const batches = chunk(enrichedRows, 500);
+    for (const batch of batches) {
+      if (modelType === "sector") {
+        await insertSectorPredictionBatch(client, batch);
+      } else {
+        await insertStockPredictionBatch(client, batch);
+      }
     }
+
+    await withDeadlockRetry(() => refreshPredictionEvaluations(client, modelType === "sector"
+      ? {
+        sectorDateFrom: toDateText(dateChunk[0]),
+        sectorDateTo: toDateText(dateChunk.at(-1)),
+        sectorModelVersion: modelVersion,
+      }
+      : {
+        stockDateFrom: toDateText(dateChunk[0]),
+        stockDateTo: toDateText(dateChunk.at(-1)),
+        stockModelVersion: modelVersion,
+      }));
+
+    insertedRowCount += enrichedRows.length;
   }
 
   return {
@@ -334,9 +493,12 @@ async function evaluateModelHistory(client, modelRow) {
     status: "completed",
     predictionDateFrom,
     predictionDateTo,
-    rows: enrichedRows.length,
-    dates: new Set(featureRows.map((row) => toDateText(row.trade_date))).size,
-    rankedRows: enrichedRows,
+    rows: insertedRowCount,
+    dates: predictionDates.length,
+    resumedFrom: resumeWindow.dateFrom,
+    resumedTo: resumeWindow.dateTo,
+    processedTo: predictionDateTo,
+    nextResumeFrom: addOneDay(predictionDateTo),
   };
 }
 
@@ -345,49 +507,26 @@ async function run() {
     return withAdvisoryLock(client, PREDICTION_WRITE_LOCK_KEY, async () => {
       const models = await getActiveModels(client);
       const outputs = [];
-      const sectorModelRow = models.find((row) => row.model_type === "sector");
-      const stockModelRow = models.find((row) => row.model_type === "stock");
-      let sectorWindow = null;
-      let stockWindow = null;
+      const cliArgs = parseArgs(process.argv.slice(2));
+      const filteredModels = cliArgs.modelType
+        ? models.filter((row) => row.model_type === cliArgs.modelType)
+        : models;
+      const sectorModelRow = filteredModels.find((row) => row.model_type === "sector");
+      const stockModelRow = filteredModels.find((row) => row.model_type === "stock");
 
       if (sectorModelRow) {
         const sectorOutput = await withDeadlockRetry(() => evaluateModelHistory(client, sectorModelRow));
-        sectorWindow = sectorOutput.status === "completed"
-          ? {
-            from: sectorOutput.predictionDateFrom,
-            to: sectorOutput.predictionDateTo,
-            modelVersion: sectorModelRow.model_version,
-          }
-          : null;
         outputs.push({
           ...sectorOutput,
-          rankedRows: undefined,
         });
       }
 
       if (stockModelRow) {
         const stockOutput = await withDeadlockRetry(() => evaluateModelHistory(client, stockModelRow));
-        stockWindow = stockOutput.status === "completed"
-          ? {
-            from: stockOutput.predictionDateFrom,
-            to: stockOutput.predictionDateTo,
-            modelVersion: stockModelRow.model_version,
-          }
-          : null;
         outputs.push({
           ...stockOutput,
-          rankedRows: undefined,
         });
       }
-
-      await withDeadlockRetry(() => refreshPredictionEvaluations(client, {
-        sectorDateFrom: sectorWindow?.from ?? null,
-        sectorDateTo: sectorWindow?.to ?? null,
-        sectorModelVersion: sectorWindow?.modelVersion ?? null,
-        stockDateFrom: stockWindow?.from ?? null,
-        stockDateTo: stockWindow?.to ?? null,
-        stockModelVersion: stockWindow?.modelVersion ?? null,
-      }));
       return outputs;
     });
   });
