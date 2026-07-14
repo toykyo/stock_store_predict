@@ -54,6 +54,10 @@ function parseArgs(argv) {
 }
 
 function toDateText(value) {
+  if (!value) {
+    return null;
+  }
+
   if (value instanceof Date) {
     return value.toISOString().slice(0, 10);
   }
@@ -340,12 +344,22 @@ async function insertStockPredictionBatch(client, rows) {
 }
 
 function addOneDay(dateText) {
+  if (!dateText) {
+    return null;
+  }
+
   const date = new Date(`${dateText}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+
   date.setUTCDate(date.getUTCDate() + 1);
   return date.toISOString().slice(0, 10);
 }
 
-async function getEvaluationResumeWindow(client, modelType, modelVersion, cliArgs) {
+async function getEvaluationResumeWindow(client, modelRow, cliArgs) {
+  const modelType = modelRow.model_type;
+  const modelVersion = modelRow.model_version;
   const entityType = modelType === "sector" ? "sector" : "stock";
   const predictionTable = modelType === "sector" ? "sector_prediction_daily" : "stock_prediction_daily";
 
@@ -376,10 +390,21 @@ async function getEvaluationResumeWindow(client, modelType, modelVersion, cliArg
   const minPredictionDate = toDateText(row.min_prediction_date);
   const maxPredictionDate = toDateText(row.max_prediction_date);
   const maxEvaluatedDate = toDateText(row.max_evaluated_date);
+  const trainedFrom = toDateText(modelRow.trained_from);
+  const trainedTo = toDateText(modelRow.trained_to);
 
   const dateFrom = cliArgs.from
-    ?? (maxEvaluatedDate ? addOneDay(maxEvaluatedDate) : minPredictionDate);
-  const dateTo = cliArgs.to ?? maxPredictionDate;
+    ?? (
+      maxEvaluatedDate
+        ? addOneDay(maxEvaluatedDate)
+        : trainedFrom ?? minPredictionDate
+    );
+  const dateTo = cliArgs.to
+    ?? (
+      maxEvaluatedDate
+        ? maxPredictionDate
+        : trainedTo ?? maxPredictionDate
+    );
 
   return {
     minPredictionDate,
@@ -407,7 +432,7 @@ async function evaluateModelHistory(client, modelRow) {
     };
   }
 
-  const resumeWindow = await getEvaluationResumeWindow(client, modelType, modelVersion, cliArgs);
+  const resumeWindow = await getEvaluationResumeWindow(client, modelRow, cliArgs);
   if (resumeWindow.isUpToDate) {
     return {
       modelType,

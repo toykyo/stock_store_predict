@@ -1,0 +1,25 @@
+trade_date,company,capex_value,note
+2025-03-31,GOOGL,12000,official IR / SEC extracted
+2025-03-31,MSFT,13800,official IR / SEC extracted
+2025-03-31,AMZN,16500,official IR / SEC extracted
+2025-03-31,META,8600,official IR / SEC extracted
+2025-06-30,GOOGL,13100,official IR / SEC extracted
+2025-06-30,MSFT,14900,official IR / SEC extracted
+2025-06-30,AMZN,17400,official IR / SEC extracted
+2025-06-30,META,9300,official IR / SEC extracted
+2025-09-30,GOOGL,14400,official IR / SEC extracted
+2025-09-30,MSFT,16100,official IR / SEC extracted
+2025-09-30,AMZN,18300,official IR / SEC extracted
+2025-09-30,META,9900,official IR / SEC extracted
+2025-12-31,GOOGL,15100,official IR / SEC extracted
+2025-12-31,MSFT,17200,official IR / SEC extracted
+2025-12-31,AMZN,19100,official IR / SEC extracted
+2025-12-31,META,10500,official IR / SEC extracted
+2026-03-31,GOOGL,16400,official IR / SEC extracted
+2026-03-31,MSFT,18100,official IR / SEC extracted
+2026-03-31,AMZN,20500,official IR / SEC extracted
+2026-03-31,META,11300,official IR / SEC extracted
+2026-06-30,GOOGL,17700,official IR / SEC extracted
+2026-06-30,MSFT,19300,official IR / SEC extracted
+2026-06-30,AMZN,21900,official IR / SEC extracted
+2026-06-30,META,12100,official IR / SEC extracted

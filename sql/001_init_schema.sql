@@ -101,6 +101,14 @@ alter table market_daily_factors add column if not exists peer_asml_return_1d nu
 alter table market_daily_factors add column if not exists peer_mu_close numeric(18, 6);
 alter table market_daily_factors add column if not exists peer_mu_return_1d numeric(12, 6);
 alter table market_daily_factors add column if not exists semiconductor_peer_avg_return_1d numeric(12, 6);
+alter table market_daily_factors add column if not exists semiconductor_ai_capex_value numeric(18, 6);
+alter table market_daily_factors add column if not exists semiconductor_ai_capex_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists semiconductor_ai_capex_qoq numeric(12, 6);
+alter table market_daily_factors add column if not exists semiconductor_ai_capex_regime_score numeric(12, 6);
+alter table market_daily_factors add column if not exists semiconductor_tsmc_revenue_value numeric(18, 6);
+alter table market_daily_factors add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
+alter table market_daily_factors add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
 
 create table if not exists macro_indicator_daily (
     trade_date date not null,
@@ -126,6 +134,22 @@ create table if not exists macro_event_calendar (
     collected_at timestamp not null default current_timestamp,
     primary key (event_date, event_key)
 );
+
+create table if not exists semiconductor_external_factor_daily (
+    trade_date date not null,
+    factor_key varchar(120) not null,
+    factor_value numeric(24, 6),
+    factor_unit varchar(40),
+    source_name text,
+    source_series_id text,
+    source_mode varchar(30),
+    note text,
+    collected_at timestamp not null default current_timestamp,
+    primary key (trade_date, factor_key)
+);
+
+alter table semiconductor_external_factor_daily alter column source_name type text;
+alter table semiconductor_external_factor_daily alter column source_series_id type text;
 
 create table if not exists macro_feature_daily (
     trade_date date primary key,
@@ -195,6 +219,14 @@ alter table macro_feature_daily add column if not exists peer_asml_return_1d num
 alter table macro_feature_daily add column if not exists peer_mu_close numeric(18, 6);
 alter table macro_feature_daily add column if not exists peer_mu_return_1d numeric(12, 6);
 alter table macro_feature_daily add column if not exists semiconductor_peer_avg_return_1d numeric(12, 6);
+alter table macro_feature_daily add column if not exists semiconductor_ai_capex_value numeric(18, 6);
+alter table macro_feature_daily add column if not exists semiconductor_ai_capex_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists semiconductor_ai_capex_qoq numeric(12, 6);
+alter table macro_feature_daily add column if not exists semiconductor_ai_capex_regime_score numeric(12, 6);
+alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_value numeric(18, 6);
+alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
+alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
 
 create table if not exists stock_daily_snapshot (
     trade_date date not null,
@@ -1136,6 +1168,9 @@ create index if not exists idx_sector_daily_snapshot_sector_date
 
 create index if not exists idx_market_daily_factors_trade_date
     on market_daily_factors (trade_date);
+
+create index if not exists idx_semiconductor_external_factor_key_date
+    on semiconductor_external_factor_daily (factor_key, trade_date desc);
 
 create index if not exists idx_macro_indicator_daily_category_date
     on macro_indicator_daily (category, trade_date, indicator_key);

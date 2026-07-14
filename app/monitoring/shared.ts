@@ -197,6 +197,29 @@ export type MacroStatus = {
   vixReturn1d: number | null;
 };
 
+export type SemiconductorExternalFactorStatusRow = {
+  factorKey: string;
+  latestTradeDate: string | null;
+  latestValue: number | null;
+  factorUnit: string | null;
+  sourceName: string | null;
+  sourceMode: string | null;
+};
+
+export type SemiconductorExternalStatus = {
+  latestTradeDate: string | null;
+  factorRowCount: number;
+  aiCapexValue: number | null;
+  aiCapexYoy: number | null;
+  aiCapexQoq: number | null;
+  aiCapexRegimeScore: number | null;
+  tsmcRevenueValue: number | null;
+  tsmcRevenueMom: number | null;
+  tsmcRevenueYoy: number | null;
+  foundryCycleScore: number | null;
+  latestFactors: SemiconductorExternalFactorStatusRow[];
+};
+
 export type MonitoringOverview = {
   dataStatus: {
     latestStockTradeDate: string | null;
@@ -227,6 +250,7 @@ export type MonitoringOverview = {
   currentPolicies: CurrentPolicyItem[];
   latestAdjustments: ModelAdjustmentLogRow[];
   macroStatus: MacroStatus;
+  semiconductorExternalStatus: SemiconductorExternalStatus;
 };
 
 export type SectorTrendPoint = {

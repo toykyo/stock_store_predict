@@ -63,6 +63,17 @@ function getMacroTone(value: string | null | undefined) {
   }
 }
 
+function formatPlainNumber(value: number | null | undefined, digits = 2) {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return "-";
+  }
+
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  });
+}
+
 export default async function HomePage({
   searchParams,
 }: {
@@ -154,6 +165,53 @@ export default async function HomePage({
           <MetricCard label="SOX 1D" value={formatPercent(overview.macroStatus.soxReturn1d)} />
           <MetricCard label="VIX close" value={overview.macroStatus.vixClose === null ? "-" : overview.macroStatus.vixClose.toFixed(2)} />
           <MetricCard label="VIX 1D" value={formatPercent(overview.macroStatus.vixReturn1d)} />
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">Semiconductor external layer</p>
+            <h2>Semiconductor driver status</h2>
+            <small>Raw external semiconductor factors are now stored separately, then reflected into market and macro layers.</small>
+          </div>
+        </div>
+        <div className="metrics-grid">
+          <MetricCard label="raw latest date" value={formatDate(overview.semiconductorExternalStatus.latestTradeDate)} />
+          <MetricCard label="raw factor rows" value={String(overview.semiconductorExternalStatus.factorRowCount)} />
+          <MetricCard label="AI CAPEX value" value={formatPlainNumber(overview.semiconductorExternalStatus.aiCapexValue)} />
+          <MetricCard label="AI CAPEX YoY" value={formatPercent(overview.semiconductorExternalStatus.aiCapexYoy)} />
+          <MetricCard label="AI CAPEX QoQ" value={formatPercent(overview.semiconductorExternalStatus.aiCapexQoq)} />
+          <MetricCard label="AI CAPEX regime" value={formatPlainNumber(overview.semiconductorExternalStatus.aiCapexRegimeScore)} tone={(overview.semiconductorExternalStatus.aiCapexRegimeScore ?? 0) >= 0.7 ? "up" : "neutral"} />
+          <MetricCard label="TSMC revenue" value={formatPlainNumber(overview.semiconductorExternalStatus.tsmcRevenueValue)} />
+          <MetricCard label="TSMC MoM" value={formatPercent(overview.semiconductorExternalStatus.tsmcRevenueMom)} />
+          <MetricCard label="TSMC YoY" value={formatPercent(overview.semiconductorExternalStatus.tsmcRevenueYoy)} />
+          <MetricCard label="foundry cycle" value={formatPlainNumber(overview.semiconductorExternalStatus.foundryCycleScore)} tone={(overview.semiconductorExternalStatus.foundryCycleScore ?? 0) >= 0.7 ? "up" : "neutral"} />
+        </div>
+        <div className="table-block">
+          <div className="table-row header policy-row">
+            <span>Factor</span>
+            <span>Latest date</span>
+            <span>Value</span>
+            <span>Source</span>
+          </div>
+          {overview.semiconductorExternalStatus.latestFactors.map((row) => (
+            <div className="table-row policy-row" key={row.factorKey}>
+              <span>
+                <strong>{row.factorKey}</strong>
+                <small>{row.factorUnit ?? "-"}</small>
+              </span>
+              <span>{formatDate(row.latestTradeDate)}</span>
+              <span>{formatPlainNumber(row.latestValue, 6)}</span>
+              <span>
+                <strong>{row.sourceMode ?? "-"}</strong>
+                <small>{row.sourceName ?? "-"}</small>
+              </span>
+            </div>
+          ))}
+          {overview.semiconductorExternalStatus.latestFactors.length === 0 ? (
+            <div className="table-empty">No semiconductor external factors have been stored yet.</div>
+          ) : null}
         </div>
       </section>
 

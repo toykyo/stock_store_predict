@@ -15,6 +15,10 @@ import {
   collectYahooSemiconductorPeerFactors,
 } from "./collectors/yahoo-finance.mjs";
 import {
+  collectSemiconductorAiCapexFactors,
+  collectSemiconductorFoundryProxyFactors,
+} from "./collectors/semiconductor-external.mjs";
+import {
   collectKiwoomForeignOwnership,
   collectKiwoomInvestorFlowRanks,
   collectKiwoomProgramTrading,
@@ -59,6 +63,7 @@ import {
   upsertStockMasterRows,
 } from "./repositories/market-daily-factors.mjs";
 import { getMacroLayerStatus, refreshMacroLayer } from "./repositories/macro-indicators.mjs";
+import { upsertSemiconductorExternalFactorRows } from "./repositories/semiconductor-external.mjs";
 import {
   getActiveModels,
   getLatestPredictionFeatureRows,
@@ -389,6 +394,18 @@ async function maybePersistMarketFactors(row) {
 
   await withClient(async (client) => {
     await upsertMarketDailyFactors(client, row);
+  });
+
+  return true;
+}
+
+async function maybePersistSemiconductorExternalFactors(rows) {
+  if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertSemiconductorExternalFactorRows(client, rows);
   });
 
   return true;
@@ -993,6 +1010,8 @@ async function executeStep(stepName, tradeDate, mode) {
         collectYahooGoldFactors(tradeDate),
         collectYahooCopperFactors(tradeDate),
         collectYahooSemiconductorPeerFactors(tradeDate),
+        collectSemiconductorAiCapexFactors(tradeDate),
+        collectSemiconductorFoundryProxyFactors(tradeDate),
       ]);
       const krx = settledCollectorResult(results[0], "collectMarketFactors");
       const ecos = settledCollectorResult(results[1], "collectEcosFactors");
@@ -1001,6 +1020,15 @@ async function executeStep(stepName, tradeDate, mode) {
       const yahooGold = settledCollectorResult(results[4], "collectYahooGoldFactors");
       const yahooCopper = settledCollectorResult(results[5], "collectYahooCopperFactors");
       const yahooSemiconductorPeers = settledCollectorResult(results[6], "collectYahooSemiconductorPeerFactors");
+      const semiconductorAiCapex = settledCollectorResult(results[7], "collectSemiconductorAiCapexFactors");
+      const semiconductorFoundryProxy = settledCollectorResult(results[8], "collectSemiconductorFoundryProxyFactors");
+      const semiconductorExternalRows = [
+        ...(semiconductorAiCapex.rows ?? []),
+        ...(semiconductorFoundryProxy.rows ?? []),
+      ];
+      const semiconductorExternalPersisted = await maybePersistSemiconductorExternalFactors(
+        semiconductorExternalRows,
+      );
       const mergedRow = mergeRows(
         krx.row,
         ecos.row,
@@ -1009,6 +1037,8 @@ async function executeStep(stepName, tradeDate, mode) {
         yahooGold.row,
         yahooCopper.row,
         yahooSemiconductorPeers.row,
+        semiconductorAiCapex.row,
+        semiconductorFoundryProxy.row,
       );
       const persisted = krx.status === "completed" ? await maybePersistMarketFactors(mergedRow) : false;
       const statuses = [
@@ -1019,6 +1049,8 @@ async function executeStep(stepName, tradeDate, mode) {
         yahooGold.status,
         yahooCopper.status,
         yahooSemiconductorPeers.status,
+        semiconductorAiCapex.status,
+        semiconductorFoundryProxy.status,
       ];
       const status = statuses.includes("completed")
         ? krx.status === "completed"
@@ -1039,6 +1071,13 @@ async function executeStep(stepName, tradeDate, mode) {
           yahooGold.detail,
           yahooCopper.detail,
           yahooSemiconductorPeers.detail,
+          semiconductorAiCapex.detail,
+          semiconductorFoundryProxy.detail,
+          semiconductorExternalPersisted
+            ? `semiconductor_external_factor_daily upserted (${semiconductorExternalRows.length} rows).`
+            : semiconductorExternalRows.length > 0
+              ? "semiconductor_external_factor_daily upsert skipped."
+              : "semiconductor external raw rows empty.",
           persisted
             ? "market_daily_factors upserted."
             : krx.status === "completed"

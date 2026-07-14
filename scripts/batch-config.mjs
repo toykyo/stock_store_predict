@@ -16,7 +16,7 @@
   },
   {
     name: "load_market_daily_factors",
-    description: "Collect market-level factors from KRX index APIs, ECOS, FRED, Alpha Vantage, and Yahoo Finance commodity proxies.",
+    description: "Collect market-level factors from KRX index APIs, ECOS, FRED, Alpha Vantage, Yahoo Finance proxies, and semiconductor external driver feeds.",
     output: "market_daily_factors upsert payload",
   },
   {
@@ -104,7 +104,8 @@
 export const SOURCE_MAP = {
   stock_master: ["유가증권종목기본정보", "코스닥종목기본정보"],
   stock_industry_classification: ["Kiwoom REST ka10100 upName"],
-  market_daily_factors: ["KOSPI시리즈일별시세정보", "KOSDAQ시리즈일별시세정보", "ECOS", "FRED", "Alpha Vantage", "Yahoo Finance", "Fed/BLS/BOK calendars"],
+  market_daily_factors: ["KOSPI시리즈일별시세정보", "KOSDAQ시리즈일별시세정보", "ECOS", "FRED", "Alpha Vantage", "Yahoo Finance", "Semiconductor external feeds", "Fed/BLS/BOK calendars"],
+  semiconductor_external_factor_daily: ["CSV or JSON/API source for semiconductor external drivers"],
   stock_daily_snapshot: ["유가증권일별매매정보", "코스닥일별매매정보"],
   stock_foreign_ownership_daily: ["Kiwoom REST ka10008 (planned)"],
   stock_investor_flow_rank_snapshot: ["Kiwoom REST ka10131 (planned)"],

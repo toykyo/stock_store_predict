@@ -114,8 +114,11 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists semiconductor_peer_avg_return_5d_x_subgroup_semiconductor numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_return_5d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_trading_value_ratio_5d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_program_net_buy_ratio_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_foreign_ownership_change_1d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists subgroup_rank_by_foreign_ownership_change_5d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists relative_strength_vs_semiconductor_group_5d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists foreign_ownership_change_1d_x_subgroup_memory numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists program_net_buy_ratio_1d_x_subgroup_equipment numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists usdkrw_return_1d_x_subgroup_material numeric(12, 6);
@@ -719,8 +722,11 @@ export async function rebuildFeatureAndTargetTables(client) {
       semiconductor_peer_avg_return_5d_x_subgroup_semiconductor,
       semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor,
       subgroup_rank_by_return_5d,
+      subgroup_rank_by_trading_value_ratio_5d,
       subgroup_rank_by_program_net_buy_ratio_1d,
       subgroup_rank_by_foreign_ownership_change_1d,
+      subgroup_rank_by_foreign_ownership_change_5d,
+      relative_strength_vs_semiconductor_group_5d,
       foreign_ownership_change_1d_x_subgroup_memory,
       program_net_buy_ratio_1d_x_subgroup_equipment,
       usdkrw_return_1d_x_subgroup_material,
@@ -1008,6 +1014,19 @@ export async function rebuildFeatureAndTargetTables(client) {
           partition by s.trade_date, sg.subgroup_key
           order by (
             case
+              when coalesce(s.trading_value_lag5, 0) = 0 then null
+              else s.trading_value::numeric / s.trading_value_lag5
+            end
+          ) desc nulls last
+        )
+        else 0::numeric
+      end as subgroup_rank_by_trading_value_ratio_5d,
+      case
+        when sg.subgroup_key like 'semiconductor_%' and count(*) over (partition by s.trade_date, sg.subgroup_key) = 1 then 1::numeric
+        when sg.subgroup_key like 'semiconductor_%' then 1 - percent_rank() over (
+          partition by s.trade_date, sg.subgroup_key
+          order by (
+            case
               when coalesce(s.trading_value, 0) = 0 or s.program_net_buy_amt_mil is null then null
               else (s.program_net_buy_amt_mil * 1000000.0) / s.trading_value
             end
@@ -1028,6 +1047,34 @@ export async function rebuildFeatureAndTargetTables(client) {
         )
         else 0::numeric
       end as subgroup_rank_by_foreign_ownership_change_1d,
+      case
+        when sg.subgroup_key like 'semiconductor_%' and count(*) over (partition by s.trade_date, sg.subgroup_key) = 1 then 1::numeric
+        when sg.subgroup_key like 'semiconductor_%' then 1 - percent_rank() over (
+          partition by s.trade_date, sg.subgroup_key
+          order by (
+            case
+              when s.foreign_ownership_rate_lag5 is null then null
+              else s.foreign_ownership_rate - s.foreign_ownership_rate_lag5
+            end
+          ) desc nulls last
+        )
+        else 0::numeric
+      end as subgroup_rank_by_foreign_ownership_change_5d,
+      case
+        when sg.subgroup_key like 'semiconductor_%'
+          then coalesce(
+            (case when coalesce(s.close_lag5, 0) = 0 then null else s.close_price / s.close_lag5 - 1 end)
+            - avg(
+              case
+                when sg.subgroup_key like 'semiconductor_%' and coalesce(s.close_lag5, 0) <> 0
+                  then s.close_price / s.close_lag5 - 1
+                else null
+              end
+            ) over (partition by s.trade_date),
+            0::numeric
+          )
+        else 0::numeric
+      end as relative_strength_vs_semiconductor_group_5d,
       case
         when sg.subgroup_key = 'semiconductor_memory' then coalesce(s.foreign_ownership_rate - s.foreign_ownership_rate_lag1, 0::numeric)
         else 0::numeric
@@ -1394,8 +1441,11 @@ export async function getTrainingDataset(client, modelType) {
       f.semiconductor_peer_avg_return_5d_x_subgroup_semiconductor,
       f.semiconductor_peer_excess_vs_sox_1d_x_subgroup_semiconductor,
       f.subgroup_rank_by_return_5d,
+      f.subgroup_rank_by_trading_value_ratio_5d,
       f.subgroup_rank_by_program_net_buy_ratio_1d,
       f.subgroup_rank_by_foreign_ownership_change_1d,
+      f.subgroup_rank_by_foreign_ownership_change_5d,
+      f.relative_strength_vs_semiconductor_group_5d,
       f.foreign_ownership_change_1d_x_subgroup_memory,
       f.program_net_buy_ratio_1d_x_subgroup_equipment,
       f.usdkrw_return_1d_x_subgroup_material,

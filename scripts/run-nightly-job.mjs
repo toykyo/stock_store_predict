@@ -4,6 +4,11 @@ import { Pool } from "pg";
 
 import { getEnv, requireEnv } from "./lib/env.mjs";
 
+function isNightlyEnabled() {
+  const raw = getEnv("NIGHTLY_ENABLED", "true").trim().toLowerCase();
+  return !["0", "false", "no", "off"].includes(raw);
+}
+
 function getSeoulToday() {
   const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Seoul",
@@ -216,6 +221,11 @@ async function runNightlyStep(name, args) {
 }
 
 async function main() {
+  if (!isNightlyEnabled()) {
+    console.log("[nightly] disabled by NIGHTLY_ENABLED=false");
+    return;
+  }
+
   requireEnv("DATABASE_URL");
 
   const today = getSeoulToday();

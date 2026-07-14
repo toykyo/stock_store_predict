@@ -1,4 +1,4 @@
-﻿export async function fetchJson(url, options = {}) {
+export async function fetchJson(url, options = {}) {
   const response = await fetch(url, {
     ...options,
     headers: {
@@ -12,6 +12,38 @@
   }
 
   return response.json();
+}
+
+export async function fetchText(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      Accept: "text/plain,text/csv,text/html,application/json",
+      ...(options.headers ?? {}),
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} for ${url}`);
+  }
+
+  return response.text();
+}
+
+export async function fetchArrayBuffer(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      Accept: "*/*",
+      ...(options.headers ?? {}),
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} for ${url}`);
+  }
+
+  return response.arrayBuffer();
 }
 
 export async function sleep(ms) {

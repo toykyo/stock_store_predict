@@ -6,6 +6,7 @@ import type {
   PredictedSectorStockRow,
   PredictionHistoryDetail,
   PredictionHistoryRow,
+  SemiconductorExternalStatus,
   SectorDetail,
 } from "./shared";
 
@@ -180,6 +181,92 @@ async function queryLatestAdjustments(client: PoolClient): Promise<{ rows: Recor
   }
 }
 
+export async function getSemiconductorExternalStatus(): Promise<SemiconductorExternalStatus> {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required for semiconductor external status.");
+  }
+
+  const client = await getPool().connect();
+
+  try {
+    const [summaryResult, latestMacroResult, factorResult] = await Promise.all([
+      client.query(`
+        select
+          count(*)::integer as factor_row_count,
+          max(trade_date) as latest_trade_date
+        from semiconductor_external_factor_daily
+      `),
+      client.query(`
+        select
+          trade_date,
+          semiconductor_ai_capex_value,
+          semiconductor_ai_capex_yoy,
+          semiconductor_ai_capex_qoq,
+          semiconductor_ai_capex_regime_score,
+          semiconductor_tsmc_revenue_value,
+          semiconductor_tsmc_revenue_mom,
+          semiconductor_tsmc_revenue_yoy,
+          semiconductor_foundry_cycle_score
+        from macro_feature_daily
+        where
+          semiconductor_ai_capex_value is not null
+          or semiconductor_tsmc_revenue_value is not null
+        order by trade_date desc
+        limit 1
+      `),
+      client.query(`
+        with latest_factor as (
+          select
+            factor_key,
+            factor_value,
+            factor_unit,
+            source_name,
+            source_mode,
+            trade_date,
+            row_number() over (partition by factor_key order by trade_date desc, collected_at desc) as rn
+          from semiconductor_external_factor_daily
+        )
+        select
+          factor_key,
+          factor_value,
+          factor_unit,
+          source_name,
+          source_mode,
+          trade_date
+        from latest_factor
+        where rn = 1
+        order by factor_key
+      `),
+    ]);
+
+    const summaryRow = summaryResult.rows[0] ?? {};
+    const latestMacroRow = latestMacroResult.rows[0] ?? {};
+
+    return {
+      latestTradeDate: toDateText(summaryRow.latest_trade_date),
+      factorRowCount: Number(summaryRow.factor_row_count ?? 0),
+      aiCapexValue: toNumber(latestMacroRow.semiconductor_ai_capex_value),
+      aiCapexYoy: toNumber(latestMacroRow.semiconductor_ai_capex_yoy),
+      aiCapexQoq: toNumber(latestMacroRow.semiconductor_ai_capex_qoq),
+      aiCapexRegimeScore: toNumber(latestMacroRow.semiconductor_ai_capex_regime_score),
+      tsmcRevenueValue: toNumber(latestMacroRow.semiconductor_tsmc_revenue_value),
+      tsmcRevenueMom: toNumber(latestMacroRow.semiconductor_tsmc_revenue_mom),
+      tsmcRevenueYoy: toNumber(latestMacroRow.semiconductor_tsmc_revenue_yoy),
+      foundryCycleScore: toNumber(latestMacroRow.semiconductor_foundry_cycle_score),
+      latestFactors: factorResult.rows.map((row) => ({
+        factorKey: String(row.factor_key),
+        latestTradeDate: toDateText(row.trade_date),
+        latestValue: toNumber(row.factor_value),
+        factorUnit: row.factor_unit ? String(row.factor_unit) : null,
+        sourceName: row.source_name ? String(row.source_name) : null,
+        sourceMode: row.source_mode ? String(row.source_mode) : null,
+      })),
+    };
+  } finally {
+    client.release();
+  }
+}
+
 export async function getMonitoringOverview(requestedSectorCode: string | null = null): Promise<MonitoringOverview> {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is required for monitoring.");
@@ -188,7 +275,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
   const client = await getPool().connect();
 
   try {
-    const [statusResult, modelResult, adjustmentResult] = await Promise.all([
+    const [statusResult, modelResult, adjustmentResult, semiconductorExternalStatus] = await Promise.all([
       client.query(`
         select
           (select max(trade_date) from stock_daily_snapshot) as latest_stock_trade_date,
@@ -219,6 +306,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         order by model_type, created_at desc
       `),
       queryLatestAdjustments(client),
+      getSemiconductorExternalStatus(),
     ]);
 
     const statusRow = statusResult.rows[0] ?? {};
@@ -728,6 +816,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         vixClose: toNumber(macroLatestRow.vix_close),
         vixReturn1d: toNumber(macroLatestRow.vix_return_1d),
       },
+      semiconductorExternalStatus,
     };
   } finally {
     client.release();

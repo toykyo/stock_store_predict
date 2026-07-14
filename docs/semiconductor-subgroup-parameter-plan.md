@@ -255,6 +255,12 @@ Recommended first candidates:
 - `subgroup_rank_by_return_5d`
 - `subgroup_rank_by_foreign_flow_5d`
 
+Implemented now from existing data:
+
+- `subgroup_rank_by_trading_value_ratio_5d`
+- `subgroup_rank_by_foreign_ownership_change_5d`
+- `relative_strength_vs_semiconductor_group_5d`
+
 ### Phase 2: needs external market data
 
 - DRAM price
@@ -307,6 +313,44 @@ Needs source confirmation:
 - DRAM spot or contract series
 - NAND spot or contract series
 - HBM shortage / capacity proxy
+
+## Auto-collectable vs external-source list
+
+### Auto-collectable now from current pipeline
+
+These are already collected or derivable from current KRX, Kiwoom, Yahoo, ECOS, FRED, Alpha Vantage inputs:
+
+- SOX / Nasdaq / USDKRW subgroup interactions
+- subgroup relative return ranking
+- subgroup relative trading value expansion ranking
+- subgroup relative foreign ownership change ranking
+- subgroup relative program flow ranking
+- subgroup relative strength versus total semiconductor group
+- peer-based subgroup signals from `NVDA`, `TSM`, `ASML`, `MU`
+
+### Needs external API or manual source onboarding
+
+These are still missing because the current pipeline has no source:
+
+- DRAM spot price / DRAM contract price
+- NAND spot price / NAND contract price
+- HBM shortage, premium, or capacity proxy
+- smartphone shipment series
+- PC shipment series
+- server / AI capex series
+- foundry utilization series
+- wafer / specialty gas / quartz / package substrate price proxies
+- advanced packaging demand or HBM packaging capacity proxy
+- launch calendar and event tags for AI server / CPU / GPU cycle
+
+### Suggested source type by variable
+
+- DRAM / NAND: dedicated memory-price vendor or public market series
+- HBM proxy: manual regime tag or industry dataset
+- smartphone / PC shipment: external industry API or uploaded monthly file
+- AI capex / foundry utilization: external industry API or manual monthly table
+- material price proxies: external commodity / specialty materials source
+- launch calendar: manual event table
 
 ## Decision note
 

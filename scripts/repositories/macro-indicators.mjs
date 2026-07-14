@@ -22,6 +22,14 @@ async function ensureMacroTables(client) {
     alter table if exists market_daily_factors add column if not exists peer_mu_close numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists peer_mu_return_1d numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists semiconductor_peer_avg_return_1d numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_ai_capex_value numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_ai_capex_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_ai_capex_qoq numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_ai_capex_regime_score numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_tsmc_revenue_value numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
 
     create table if not exists macro_indicator_daily (
       trade_date date not null,
@@ -91,6 +99,14 @@ async function ensureMacroTables(client) {
       semiconductor_peer_avg_return_3d numeric(12, 6),
       semiconductor_peer_avg_return_5d numeric(12, 6),
       semiconductor_peer_excess_vs_sox_1d numeric(12, 6),
+      semiconductor_ai_capex_value numeric(18, 6),
+      semiconductor_ai_capex_yoy numeric(12, 6),
+      semiconductor_ai_capex_qoq numeric(12, 6),
+      semiconductor_ai_capex_regime_score numeric(12, 6),
+      semiconductor_tsmc_revenue_value numeric(18, 6),
+      semiconductor_tsmc_revenue_mom numeric(12, 6),
+      semiconductor_tsmc_revenue_yoy numeric(12, 6),
+      semiconductor_foundry_cycle_score numeric(12, 6),
       sp500_return_1d numeric(12, 6),
       nasdaq_return_1d numeric(12, 6),
       sox_return_1d numeric(12, 6),
@@ -131,6 +147,14 @@ async function ensureMacroTables(client) {
     alter table macro_feature_daily add column if not exists semiconductor_peer_avg_return_3d numeric(12, 6);
     alter table macro_feature_daily add column if not exists semiconductor_peer_avg_return_5d numeric(12, 6);
     alter table macro_feature_daily add column if not exists semiconductor_peer_excess_vs_sox_1d numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_ai_capex_value numeric(18, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_ai_capex_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_ai_capex_qoq numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_ai_capex_regime_score numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_value numeric(18, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
   `);
 }
 
@@ -160,6 +184,14 @@ const MARKET_FACTOR_INDICATOR_DEFINITIONS = [
   ["semiconductor_peer_avg_return_3d", "Semiconductor Peer Avg 3D Return", "semiconductor_peer", "ratio"],
   ["semiconductor_peer_avg_return_5d", "Semiconductor Peer Avg 5D Return", "semiconductor_peer", "ratio"],
   ["semiconductor_peer_excess_vs_sox_1d", "Semiconductor Peer Excess vs SOX 1D", "semiconductor_peer", "ratio"],
+  ["semiconductor_ai_capex_value", "Semiconductor AI CAPEX Value", "semiconductor_external", "level"],
+  ["semiconductor_ai_capex_yoy", "Semiconductor AI CAPEX YoY", "semiconductor_external", "ratio"],
+  ["semiconductor_ai_capex_qoq", "Semiconductor AI CAPEX QoQ", "semiconductor_external", "ratio"],
+  ["semiconductor_ai_capex_regime_score", "Semiconductor AI CAPEX Regime Score", "semiconductor_external", "score"],
+  ["semiconductor_tsmc_revenue_value", "TSMC Revenue Value", "semiconductor_external", "level"],
+  ["semiconductor_tsmc_revenue_mom", "TSMC Revenue MoM", "semiconductor_external", "ratio"],
+  ["semiconductor_tsmc_revenue_yoy", "TSMC Revenue YoY", "semiconductor_external", "ratio"],
+  ["semiconductor_foundry_cycle_score", "Semiconductor Foundry Cycle Score", "semiconductor_external", "score"],
   ["sp500_return_1d", "S&P 500 1D Return", "us_equity", "ratio"],
   ["nasdaq_return_1d", "Nasdaq 1D Return", "us_equity", "ratio"],
   ["sox_return_1d", "SOX 1D Return", "semiconductor", "ratio"],
@@ -213,6 +245,14 @@ export async function refreshMacroLayer(client) {
       peer_mu_close,
       peer_mu_return_1d,
       semiconductor_peer_avg_return_1d,
+      semiconductor_ai_capex_value,
+      semiconductor_ai_capex_yoy,
+      semiconductor_ai_capex_qoq,
+      semiconductor_ai_capex_regime_score,
+      semiconductor_tsmc_revenue_value,
+      semiconductor_tsmc_revenue_mom,
+      semiconductor_tsmc_revenue_yoy,
+      semiconductor_foundry_cycle_score,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,
@@ -402,6 +442,14 @@ export async function refreshMacroLayer(client) {
       semiconductor_peer_avg_return_3d,
       semiconductor_peer_avg_return_5d,
       semiconductor_peer_excess_vs_sox_1d,
+      semiconductor_ai_capex_value,
+      semiconductor_ai_capex_yoy,
+      semiconductor_ai_capex_qoq,
+      semiconductor_ai_capex_regime_score,
+      semiconductor_tsmc_revenue_value,
+      semiconductor_tsmc_revenue_mom,
+      semiconductor_tsmc_revenue_yoy,
+      semiconductor_foundry_cycle_score,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,
@@ -499,6 +547,14 @@ export async function refreshMacroLayer(client) {
         when semiconductor_peer_avg_return_1d is null or sox_return_1d is null then null
         else semiconductor_peer_avg_return_1d - sox_return_1d
       end as semiconductor_peer_excess_vs_sox_1d,
+      semiconductor_ai_capex_value,
+      semiconductor_ai_capex_yoy,
+      semiconductor_ai_capex_qoq,
+      semiconductor_ai_capex_regime_score,
+      semiconductor_tsmc_revenue_value,
+      semiconductor_tsmc_revenue_mom,
+      semiconductor_tsmc_revenue_yoy,
+      semiconductor_foundry_cycle_score,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,
