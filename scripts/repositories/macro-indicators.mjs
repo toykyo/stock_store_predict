@@ -13,6 +13,11 @@ async function ensureMacroTables(client) {
     alter table if exists market_daily_factors add column if not exists copper_close numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists china_proxy_close numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists china_proxy_return_1d numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists china_pmi_manufacturing numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists china_pmi_non_manufacturing numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists china_cpi_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists china_ppi_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists china_usdcny_close numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists peer_nvda_close numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists peer_tsm_close numeric(18, 6);
@@ -30,6 +35,12 @@ async function ensureMacroTables(client) {
     alter table if exists market_daily_factors add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_dram_price_spot numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_dram_price_return_5d numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_nand_price_spot numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_nand_price_return_5d numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_hbm_supply_signal numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists semiconductor_memory_cycle_score numeric(12, 6);
 
     create table if not exists macro_indicator_daily (
       trade_date date not null,
@@ -87,6 +98,11 @@ async function ensureMacroTables(client) {
       china_proxy_close numeric(18, 6),
       china_proxy_return_1d numeric(12, 6),
       china_proxy_return_5d numeric(12, 6),
+      china_pmi_manufacturing numeric(12, 6),
+      china_pmi_non_manufacturing numeric(12, 6),
+      china_cpi_yoy numeric(12, 6),
+      china_ppi_yoy numeric(12, 6),
+      china_usdcny_close numeric(18, 6),
       peer_nvda_close numeric(18, 6),
       peer_nvda_return_1d numeric(12, 6),
       peer_tsm_close numeric(18, 6),
@@ -107,6 +123,12 @@ async function ensureMacroTables(client) {
       semiconductor_tsmc_revenue_mom numeric(12, 6),
       semiconductor_tsmc_revenue_yoy numeric(12, 6),
       semiconductor_foundry_cycle_score numeric(12, 6),
+      semiconductor_dram_price_spot numeric(18, 6),
+      semiconductor_dram_price_return_5d numeric(12, 6),
+      semiconductor_nand_price_spot numeric(18, 6),
+      semiconductor_nand_price_return_5d numeric(12, 6),
+      semiconductor_hbm_supply_signal numeric(12, 6),
+      semiconductor_memory_cycle_score numeric(12, 6),
       sp500_return_1d numeric(12, 6),
       nasdaq_return_1d numeric(12, 6),
       sox_return_1d numeric(12, 6),
@@ -135,6 +157,11 @@ async function ensureMacroTables(client) {
     alter table macro_feature_daily add column if not exists china_proxy_close numeric(18, 6);
     alter table macro_feature_daily add column if not exists china_proxy_return_1d numeric(12, 6);
     alter table macro_feature_daily add column if not exists china_proxy_return_5d numeric(12, 6);
+    alter table macro_feature_daily add column if not exists china_pmi_manufacturing numeric(12, 6);
+    alter table macro_feature_daily add column if not exists china_pmi_non_manufacturing numeric(12, 6);
+    alter table macro_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
     alter table macro_feature_daily add column if not exists peer_nvda_close numeric(18, 6);
     alter table macro_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table macro_feature_daily add column if not exists peer_tsm_close numeric(18, 6);
@@ -155,6 +182,12 @@ async function ensureMacroTables(client) {
     alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
     alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
     alter table macro_feature_daily add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_dram_price_spot numeric(18, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_dram_price_return_5d numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_nand_price_spot numeric(18, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_nand_price_return_5d numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_hbm_supply_signal numeric(12, 6);
+    alter table macro_feature_daily add column if not exists semiconductor_memory_cycle_score numeric(12, 6);
   `);
 }
 
@@ -176,6 +209,11 @@ const MARKET_FACTOR_INDICATOR_DEFINITIONS = [
   ["gold_close", "Gold Close", "precious_metal", "level"],
   ["copper_close", "Copper Close", "industrial_metal", "level"],
   ["china_proxy_close", "China Proxy Close", "china_proxy", "level"],
+  ["china_pmi_manufacturing", "China Manufacturing PMI", "china_macro", "level"],
+  ["china_pmi_non_manufacturing", "China Non-Manufacturing PMI", "china_macro", "level"],
+  ["china_cpi_yoy", "China CPI YoY", "china_macro", "ratio"],
+  ["china_ppi_yoy", "China PPI YoY", "china_macro", "ratio"],
+  ["china_usdcny_close", "USD/CNY Close", "china_macro", "level"],
   ["peer_nvda_close", "NVIDIA Close", "semiconductor_peer", "level"],
   ["peer_tsm_close", "TSMC Close", "semiconductor_peer", "level"],
   ["peer_asml_close", "ASML Close", "semiconductor_peer", "level"],
@@ -192,6 +230,12 @@ const MARKET_FACTOR_INDICATOR_DEFINITIONS = [
   ["semiconductor_tsmc_revenue_mom", "TSMC Revenue MoM", "semiconductor_external", "ratio"],
   ["semiconductor_tsmc_revenue_yoy", "TSMC Revenue YoY", "semiconductor_external", "ratio"],
   ["semiconductor_foundry_cycle_score", "Semiconductor Foundry Cycle Score", "semiconductor_external", "score"],
+  ["semiconductor_dram_price_spot", "Semiconductor DRAM Spot Price", "semiconductor_external", "level"],
+  ["semiconductor_dram_price_return_5d", "Semiconductor DRAM 5D Return", "semiconductor_external", "ratio"],
+  ["semiconductor_nand_price_spot", "Semiconductor NAND Spot Price", "semiconductor_external", "level"],
+  ["semiconductor_nand_price_return_5d", "Semiconductor NAND 5D Return", "semiconductor_external", "ratio"],
+  ["semiconductor_hbm_supply_signal", "Semiconductor HBM Supply Signal", "semiconductor_external", "score"],
+  ["semiconductor_memory_cycle_score", "Semiconductor Memory Cycle Score", "semiconductor_external", "score"],
   ["sp500_return_1d", "S&P 500 1D Return", "us_equity", "ratio"],
   ["nasdaq_return_1d", "Nasdaq 1D Return", "us_equity", "ratio"],
   ["sox_return_1d", "SOX 1D Return", "semiconductor", "ratio"],
@@ -236,6 +280,11 @@ export async function refreshMacroLayer(client) {
       copper_close,
       china_proxy_close,
       china_proxy_return_1d,
+      china_pmi_manufacturing,
+      china_pmi_non_manufacturing,
+      china_cpi_yoy,
+      china_ppi_yoy,
+      china_usdcny_close,
       peer_nvda_close,
       peer_nvda_return_1d,
       peer_tsm_close,
@@ -253,6 +302,12 @@ export async function refreshMacroLayer(client) {
       semiconductor_tsmc_revenue_mom,
       semiconductor_tsmc_revenue_yoy,
       semiconductor_foundry_cycle_score,
+      semiconductor_dram_price_spot,
+      semiconductor_dram_price_return_5d,
+      semiconductor_nand_price_spot,
+      semiconductor_nand_price_return_5d,
+      semiconductor_hbm_supply_signal,
+      semiconductor_memory_cycle_score,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,
@@ -430,6 +485,11 @@ export async function refreshMacroLayer(client) {
       china_proxy_close,
       china_proxy_return_1d,
       china_proxy_return_5d,
+      china_pmi_manufacturing,
+      china_pmi_non_manufacturing,
+      china_cpi_yoy,
+      china_ppi_yoy,
+      china_usdcny_close,
       peer_nvda_close,
       peer_nvda_return_1d,
       peer_tsm_close,
@@ -450,6 +510,12 @@ export async function refreshMacroLayer(client) {
       semiconductor_tsmc_revenue_mom,
       semiconductor_tsmc_revenue_yoy,
       semiconductor_foundry_cycle_score,
+      semiconductor_dram_price_spot,
+      semiconductor_dram_price_return_5d,
+      semiconductor_nand_price_spot,
+      semiconductor_nand_price_return_5d,
+      semiconductor_hbm_supply_signal,
+      semiconductor_memory_cycle_score,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,
@@ -520,6 +586,11 @@ export async function refreshMacroLayer(client) {
       china_proxy_close,
       china_proxy_return_1d,
       case when coalesce(china_proxy_close_lag5, 0) = 0 then null else china_proxy_close / china_proxy_close_lag5 - 1 end as china_proxy_return_5d,
+      china_pmi_manufacturing,
+      china_pmi_non_manufacturing,
+      china_cpi_yoy,
+      china_ppi_yoy,
+      china_usdcny_close,
       peer_nvda_close,
       peer_nvda_return_1d,
       peer_tsm_close,
@@ -555,6 +626,12 @@ export async function refreshMacroLayer(client) {
       semiconductor_tsmc_revenue_mom,
       semiconductor_tsmc_revenue_yoy,
       semiconductor_foundry_cycle_score,
+      semiconductor_dram_price_spot,
+      semiconductor_dram_price_return_5d,
+      semiconductor_nand_price_spot,
+      semiconductor_nand_price_return_5d,
+      semiconductor_hbm_supply_signal,
+      semiconductor_memory_cycle_score,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,

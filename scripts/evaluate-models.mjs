@@ -58,11 +58,25 @@ function toDateText(value) {
     return null;
   }
 
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+
   if (value instanceof Date) {
-    return value.toISOString().slice(0, 10);
+    return formatter.format(value);
   }
 
-  return String(value).slice(0, 10);
+  const text = String(value);
+  const parsed = new Date(text);
+  if (!Number.isNaN(parsed.getTime())) {
+    return formatter.format(parsed);
+  }
+
+  const matched = text.match(/\d{4}-\d{2}-\d{2}/);
+  return matched ? matched[0] : text.slice(0, 10);
 }
 
 function chunk(array, size) {
@@ -190,24 +204,26 @@ function applyStockStrategiesByDate(rows) {
   return output;
 }
 
-async function deleteHistoricalPredictions(client, modelType, modelVersion, cutoffDate) {
+async function deleteHistoricalPredictions(client, modelType, modelVersion, dateFrom, dateTo) {
   if (modelType === "sector") {
     await client.query(
       `
         delete from sector_prediction_daily
         where model_version = $1
-          and prediction_date <= $2
+          and prediction_date >= $2
+          and prediction_date <= $3
       `,
-      [modelVersion, cutoffDate],
+      [modelVersion, dateFrom, dateTo],
     );
     await client.query(
       `
         delete from prediction_evaluation_daily
         where model_version = $1
           and entity_type = 'sector'
-          and prediction_date <= $2
+          and prediction_date >= $2
+          and prediction_date <= $3
       `,
-      [modelVersion, cutoffDate],
+      [modelVersion, dateFrom, dateTo],
     );
     return;
   }
@@ -216,18 +232,20 @@ async function deleteHistoricalPredictions(client, modelType, modelVersion, cuto
     `
       delete from stock_prediction_daily
       where model_version = $1
-        and prediction_date <= $2
+        and prediction_date >= $2
+        and prediction_date <= $3
     `,
-    [modelVersion, cutoffDate],
+    [modelVersion, dateFrom, dateTo],
   );
   await client.query(
     `
       delete from prediction_evaluation_daily
       where model_version = $1
         and entity_type = 'stock'
-        and prediction_date <= $2
+        and prediction_date >= $2
+        and prediction_date <= $3
     `,
-    [modelVersion, cutoffDate],
+    [modelVersion, dateFrom, dateTo],
   );
 }
 
@@ -464,7 +482,7 @@ async function evaluateModelHistory(client, modelRow) {
 
   const predictionDateFrom = toDateText(predictionDates[0]);
   const predictionDateTo = toDateText(predictionDates.at(-1));
-  await deleteHistoricalPredictions(client, modelType, modelVersion, predictionDateTo);
+  await deleteHistoricalPredictions(client, modelType, modelVersion, predictionDateFrom, predictionDateTo);
   const dateChunks = chunk(predictionDates, DATE_CHUNK_SIZE[modelType] ?? 20);
   let insertedRowCount = 0;
 

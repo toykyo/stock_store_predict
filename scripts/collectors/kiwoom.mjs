@@ -16,6 +16,9 @@ function getKiwoomEndpoint(name, fallback) {
 }
 
 let lastKiwoomRequestAt = 0;
+let cachedKiwoomAccessToken = null;
+let cachedKiwoomAccessTokenExpiresAt = 0;
+let kiwoomAccessTokenPromise = null;
 
 function getKiwoomMinIntervalMs(envName = "KIWOOM_MIN_INTERVAL_MS", fallback = "300") {
   const configured = Number(getEnv(envName, fallback));
@@ -30,6 +33,11 @@ function getKiwoomRetryCount() {
 function getKiwoomRetryBackoffMs() {
   const configured = Number(getEnv("KIWOOM_RETRY_BACKOFF_MS", "1500"));
   return Number.isFinite(configured) && configured > 0 ? configured : 1500;
+}
+
+function getKiwoomTokenTtlMs() {
+  const configured = Number(getEnv("KIWOOM_TOKEN_TTL_MS", "1800000"));
+  return Number.isFinite(configured) && configured > 0 ? configured : 1800000;
 }
 
 async function throttleKiwoomRequest() {
@@ -54,6 +62,11 @@ async function sleep(ms) {
   await new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+function invalidateKiwoomAccessToken() {
+  cachedKiwoomAccessToken = null;
+  cachedKiwoomAccessTokenExpiresAt = 0;
 }
 
 function getForeignOwnershipMinIntervalMs() {
@@ -565,21 +578,70 @@ async function getKiwoomAccessToken() {
     return null;
   }
 
-  const url = `${baseUrl}${tokenEndpoint}`;
-  await throttleKiwoomRequest();
-  const payload = await fetchJson(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json;charset=UTF-8",
-    },
-    body: JSON.stringify({
-      grant_type: "client_credentials",
-      appkey: appKey,
-      secretkey: secretKey,
-    }),
-  });
+  if (
+    cachedKiwoomAccessToken &&
+    Number.isFinite(cachedKiwoomAccessTokenExpiresAt) &&
+    Date.now() < cachedKiwoomAccessTokenExpiresAt
+  ) {
+    return cachedKiwoomAccessToken;
+  }
 
-  return payload?.token ?? payload?.access_token ?? null;
+  if (kiwoomAccessTokenPromise) {
+    return kiwoomAccessTokenPromise;
+  }
+
+  kiwoomAccessTokenPromise = (async () => {
+    const retryCount = getKiwoomRetryCount();
+    const retryBackoffMs = getKiwoomRetryBackoffMs();
+    const tokenTtlMs = getKiwoomTokenTtlMs();
+    const url = `${baseUrl}${tokenEndpoint}`;
+
+    for (let attempt = 0; attempt <= retryCount; attempt += 1) {
+      await throttleKiwoomRequest();
+
+      try {
+        const payload = await fetchJson(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json;charset=UTF-8",
+          },
+          body: JSON.stringify({
+            grant_type: "client_credentials",
+            appkey: appKey,
+            secretkey: secretKey,
+          }),
+        });
+
+        const token = payload?.token ?? payload?.access_token ?? null;
+        if (!token) {
+          invalidateKiwoomAccessToken();
+          return null;
+        }
+
+        cachedKiwoomAccessToken = token;
+        cachedKiwoomAccessTokenExpiresAt = Date.now() + tokenTtlMs;
+        return token;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const isRateLimit = message.includes("HTTP 429");
+        const isLastAttempt = attempt === retryCount;
+
+        if (!isRateLimit || isLastAttempt) {
+          throw error;
+        }
+
+        await sleep(retryBackoffMs * (attempt + 1));
+      }
+    }
+
+    return null;
+  })();
+
+  try {
+    return await kiwoomAccessTokenPromise;
+  } finally {
+    kiwoomAccessTokenPromise = null;
+  }
 }
 
 async function postKiwoomJson(endpoint, apiId, token, body, contYn = "N", nextKey = "") {

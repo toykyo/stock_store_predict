@@ -92,6 +92,11 @@ alter table market_daily_factors add column if not exists gold_return_1d numeric
 alter table market_daily_factors add column if not exists copper_close numeric(18, 6);
 alter table market_daily_factors add column if not exists china_proxy_close numeric(18, 6);
 alter table market_daily_factors add column if not exists china_proxy_return_1d numeric(12, 6);
+alter table market_daily_factors add column if not exists china_pmi_manufacturing numeric(12, 6);
+alter table market_daily_factors add column if not exists china_pmi_non_manufacturing numeric(12, 6);
+alter table market_daily_factors add column if not exists china_cpi_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists china_ppi_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists china_usdcny_close numeric(18, 6);
 alter table market_daily_factors add column if not exists peer_nvda_close numeric(18, 6);
 alter table market_daily_factors add column if not exists peer_nvda_return_1d numeric(12, 6);
 alter table market_daily_factors add column if not exists peer_tsm_close numeric(18, 6);
@@ -182,6 +187,11 @@ create table if not exists macro_feature_daily (
     china_proxy_close numeric(18, 6),
     china_proxy_return_1d numeric(12, 6),
     china_proxy_return_5d numeric(12, 6),
+    china_pmi_manufacturing numeric(12, 6),
+    china_pmi_non_manufacturing numeric(12, 6),
+    china_cpi_yoy numeric(12, 6),
+    china_ppi_yoy numeric(12, 6),
+    china_usdcny_close numeric(18, 6),
     sp500_return_1d numeric(12, 6),
     nasdaq_return_1d numeric(12, 6),
     sox_return_1d numeric(12, 6),
@@ -210,6 +220,11 @@ alter table macro_feature_daily add column if not exists copper_return_5d numeri
 alter table macro_feature_daily add column if not exists china_proxy_close numeric(18, 6);
 alter table macro_feature_daily add column if not exists china_proxy_return_1d numeric(12, 6);
 alter table macro_feature_daily add column if not exists china_proxy_return_5d numeric(12, 6);
+alter table macro_feature_daily add column if not exists china_pmi_manufacturing numeric(12, 6);
+alter table macro_feature_daily add column if not exists china_pmi_non_manufacturing numeric(12, 6);
+alter table macro_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
 alter table macro_feature_daily add column if not exists peer_nvda_close numeric(18, 6);
 alter table macro_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
 alter table macro_feature_daily add column if not exists peer_tsm_close numeric(18, 6);
@@ -886,6 +901,19 @@ create table if not exists stock_feature_daily (
     peer_asml_return_1d numeric(12, 6),
     peer_mu_return_1d numeric(12, 6),
     semiconductor_peer_avg_return_1d numeric(12, 6),
+    trait_semiconductor_flag numeric(12, 6),
+    trait_chemical_material_flag numeric(12, 6),
+    trait_financial_flag numeric(12, 6),
+    trait_biotech_flag numeric(12, 6),
+    trait_construction_real_estate_flag numeric(12, 6),
+    trait_content_platform_flag numeric(12, 6),
+    trait_defensive_flag numeric(12, 6),
+    trait_industrial_flag numeric(12, 6),
+    trait_china_sensitive_flag numeric(12, 6),
+    trait_auto_transport_flag numeric(12, 6),
+    trait_theme_ai_flag numeric(12, 6),
+    trait_theme_secondary_battery_flag numeric(12, 6),
+    trait_theme_defense_flag numeric(12, 6),
     subgroup_semiconductor_flag numeric(12, 6),
     subgroup_semiconductor_memory_flag numeric(12, 6),
     subgroup_semiconductor_equipment_flag numeric(12, 6),
@@ -928,6 +956,19 @@ alter table stock_feature_daily add column if not exists semiconductor_peer_avg_
 alter table stock_feature_daily add column if not exists gold_return_5d_x_defensive numeric(12, 6);
 alter table stock_feature_daily add column if not exists copper_return_5d_x_industrial numeric(12, 6);
 alter table stock_feature_daily add column if not exists china_proxy_return_5d_x_china_sensitive numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_semiconductor_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_chemical_material_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_financial_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_biotech_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_construction_real_estate_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_content_platform_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_defensive_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_industrial_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_china_sensitive_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_auto_transport_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_theme_ai_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_theme_secondary_battery_flag numeric(12, 6);
+alter table stock_feature_daily add column if not exists trait_theme_defense_flag numeric(12, 6);
 alter table stock_feature_daily add column if not exists subgroup_semiconductor_flag numeric(12, 6);
 alter table stock_feature_daily add column if not exists subgroup_semiconductor_memory_flag numeric(12, 6);
 alter table stock_feature_daily add column if not exists subgroup_semiconductor_equipment_flag numeric(12, 6);

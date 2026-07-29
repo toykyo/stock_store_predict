@@ -68,6 +68,11 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists sector_feature_daily add column if not exists copper_return_5d numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists china_proxy_return_1d numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists china_proxy_return_5d numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists china_pmi_manufacturing numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists china_pmi_non_manufacturing numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
     alter table if exists sector_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists peer_tsm_return_1d numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists peer_asml_return_1d numeric(12, 6);
@@ -83,6 +88,11 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists copper_return_5d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists china_proxy_return_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists china_proxy_return_5d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists china_pmi_manufacturing numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists china_pmi_non_manufacturing numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
     alter table if exists stock_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists peer_tsm_return_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists peer_asml_return_1d numeric(12, 6);
@@ -94,6 +104,19 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists gold_return_5d_x_defensive numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists copper_return_5d_x_industrial numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists china_proxy_return_5d_x_china_sensitive numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_semiconductor_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_chemical_material_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_financial_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_biotech_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_construction_real_estate_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_content_platform_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_defensive_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_industrial_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_china_sensitive_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_auto_transport_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_theme_ai_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_theme_secondary_battery_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists trait_theme_defense_flag numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_key varchar(80);
     alter table if exists stock_feature_daily add column if not exists subgroup_confidence numeric(8, 6);
     alter table if exists stock_feature_daily add column if not exists matched_by_override smallint not null default 0;
@@ -238,6 +261,11 @@ export async function rebuildFeatureAndTargetTables(client) {
         copper_return_5d,
         china_proxy_return_1d,
         china_proxy_return_5d,
+        china_pmi_manufacturing,
+        china_pmi_non_manufacturing,
+        china_cpi_yoy,
+        china_ppi_yoy,
+        china_usdcny_close,
         peer_nvda_return_1d,
         peer_tsm_return_1d,
         peer_asml_return_1d,
@@ -352,6 +380,11 @@ export async function rebuildFeatureAndTargetTables(client) {
         mf.copper_return_5d,
         mf.china_proxy_return_1d,
         mf.china_proxy_return_5d,
+        mf.china_pmi_manufacturing,
+        mf.china_pmi_non_manufacturing,
+        mf.china_cpi_yoy,
+        mf.china_ppi_yoy,
+        mf.china_usdcny_close,
         mf.peer_nvda_return_1d,
         mf.peer_tsm_return_1d,
         mf.peer_asml_return_1d,
@@ -694,6 +727,11 @@ export async function rebuildFeatureAndTargetTables(client) {
       copper_return_5d,
       china_proxy_return_1d,
       china_proxy_return_5d,
+      china_pmi_manufacturing,
+      china_pmi_non_manufacturing,
+      china_cpi_yoy,
+      china_ppi_yoy,
+      china_usdcny_close,
       peer_nvda_return_1d,
       peer_tsm_return_1d,
       peer_asml_return_1d,
@@ -705,6 +743,19 @@ export async function rebuildFeatureAndTargetTables(client) {
       gold_return_5d_x_defensive,
       copper_return_5d_x_industrial,
       china_proxy_return_5d_x_china_sensitive,
+      trait_semiconductor_flag,
+      trait_chemical_material_flag,
+      trait_financial_flag,
+      trait_biotech_flag,
+      trait_construction_real_estate_flag,
+      trait_content_platform_flag,
+      trait_defensive_flag,
+      trait_industrial_flag,
+      trait_china_sensitive_flag,
+      trait_auto_transport_flag,
+      trait_theme_ai_flag,
+      trait_theme_secondary_battery_flag,
+      trait_theme_defense_flag,
       subgroup_semiconductor_flag,
       subgroup_semiconductor_memory_flag,
       subgroup_semiconductor_foundry_flag,
@@ -957,6 +1008,11 @@ export async function rebuildFeatureAndTargetTables(client) {
       sf.copper_return_5d,
       sf.china_proxy_return_1d,
       sf.china_proxy_return_5d,
+      sf.china_pmi_manufacturing,
+      sf.china_pmi_non_manufacturing,
+      sf.china_cpi_yoy,
+      sf.china_ppi_yoy,
+      sf.china_usdcny_close,
       sf.peer_nvda_return_1d,
       sf.peer_tsm_return_1d,
       sf.peer_asml_return_1d,
@@ -968,6 +1024,19 @@ export async function rebuildFeatureAndTargetTables(client) {
       sf.gold_return_5d_x_defensive,
       sf.copper_return_5d_x_industrial,
       sf.china_proxy_return_5d_x_china_sensitive,
+      coalesce((tp.trait_flags_json ->> 'semiconductor')::numeric, 0::numeric) as trait_semiconductor_flag,
+      coalesce((tp.trait_flags_json ->> 'chemical_material')::numeric, 0::numeric) as trait_chemical_material_flag,
+      coalesce((tp.trait_flags_json ->> 'financial')::numeric, 0::numeric) as trait_financial_flag,
+      coalesce((tp.trait_flags_json ->> 'biotech')::numeric, 0::numeric) as trait_biotech_flag,
+      coalesce((tp.trait_flags_json ->> 'construction_real_estate')::numeric, 0::numeric) as trait_construction_real_estate_flag,
+      coalesce((tp.trait_flags_json ->> 'content_platform')::numeric, 0::numeric) as trait_content_platform_flag,
+      coalesce((tp.trait_flags_json ->> 'defensive')::numeric, 0::numeric) as trait_defensive_flag,
+      coalesce((tp.trait_flags_json ->> 'industrial')::numeric, 0::numeric) as trait_industrial_flag,
+      coalesce((tp.trait_flags_json ->> 'china_sensitive')::numeric, 0::numeric) as trait_china_sensitive_flag,
+      coalesce((tp.trait_flags_json ->> 'auto_transport')::numeric, 0::numeric) as trait_auto_transport_flag,
+      coalesce((tp.trait_flags_json ->> 'theme_ai')::numeric, 0::numeric) as trait_theme_ai_flag,
+      coalesce((tp.trait_flags_json ->> 'theme_secondary_battery')::numeric, 0::numeric) as trait_theme_secondary_battery_flag,
+      coalesce((tp.trait_flags_json ->> 'theme_defense')::numeric, 0::numeric) as trait_theme_defense_flag,
       case when sg.subgroup_key like 'semiconductor_%' then 1::numeric else 0::numeric end as subgroup_semiconductor_flag,
       case when sg.subgroup_key = 'semiconductor_memory' then 1::numeric else 0::numeric end as subgroup_semiconductor_memory_flag,
       case when sg.subgroup_key = 'semiconductor_foundry_logic' then 1::numeric else 0::numeric end as subgroup_semiconductor_foundry_flag,
@@ -1159,6 +1228,9 @@ export async function rebuildFeatureAndTargetTables(client) {
     left join stock_subgroup_override sg
       on sg.ticker = s.ticker
      and sg.is_active = 1
+    left join stock_trait_profile_daily tp
+      on tp.trade_date = s.trade_date
+     and tp.ticker = s.ticker
     left join stock_disclosure_daily sd
       on sd.trade_date = s.trade_date
      and sd.ticker = s.ticker
@@ -1312,6 +1384,11 @@ export async function getTrainingDataset(client, modelType) {
         f.copper_return_5d,
         f.china_proxy_return_1d,
         f.china_proxy_return_5d,
+        f.china_pmi_manufacturing,
+        f.china_pmi_non_manufacturing,
+        f.china_cpi_yoy,
+        f.china_ppi_yoy,
+        f.china_usdcny_close,
         f.gold_return_5d_x_defensive,
         f.copper_return_5d_x_industrial,
         f.china_proxy_return_5d_x_china_sensitive,
@@ -1414,6 +1491,11 @@ export async function getTrainingDataset(client, modelType) {
       f.copper_return_5d,
       f.china_proxy_return_1d,
       f.china_proxy_return_5d,
+      f.china_pmi_manufacturing,
+      f.china_pmi_non_manufacturing,
+      f.china_cpi_yoy,
+      f.china_ppi_yoy,
+      f.china_usdcny_close,
       f.peer_nvda_return_1d,
       f.peer_tsm_return_1d,
       f.peer_asml_return_1d,
@@ -1422,6 +1504,19 @@ export async function getTrainingDataset(client, modelType) {
       f.gold_return_5d_x_defensive,
       f.copper_return_5d_x_industrial,
       f.china_proxy_return_5d_x_china_sensitive,
+      f.trait_semiconductor_flag,
+      f.trait_chemical_material_flag,
+      f.trait_financial_flag,
+      f.trait_biotech_flag,
+      f.trait_construction_real_estate_flag,
+      f.trait_content_platform_flag,
+      f.trait_defensive_flag,
+      f.trait_industrial_flag,
+      f.trait_china_sensitive_flag,
+      f.trait_auto_transport_flag,
+      f.trait_theme_ai_flag,
+      f.trait_theme_secondary_battery_flag,
+      f.trait_theme_defense_flag,
       f.subgroup_confidence,
       f.matched_by_override,
       f.subgroup_semiconductor_flag,

@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { getMonitoringOverview } from "./monitoring/data";
+import { CredentialReminderPopup } from "./monitoring/credential-reminder-popup";
 import { PredictionPanels } from "./monitoring/prediction-panels";
 import {
   formatDate,
@@ -74,6 +75,27 @@ function formatPlainNumber(value: number | null | undefined, digits = 2) {
   });
 }
 
+function formatElapsedSeconds(value: number | null | undefined) {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return "-";
+  }
+
+  const totalSeconds = Math.max(0, Math.floor(value));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+
+  if (minutes > 0) {
+    return `${minutes}m ${seconds}s`;
+  }
+
+  return `${seconds}s`;
+}
+
 export default async function HomePage({
   searchParams,
 }: {
@@ -92,9 +114,12 @@ export default async function HomePage({
   const neutralRows = overview.neutralStocks;
   const avgTopProbability = averageProbability(overview.topStocks);
   const latestStockPerformance = overview.performance.find((row) => row.entityType === "stock") ?? null;
+  const backfillStatus = overview.evaluationBackfillStatus;
+  const credentialReminder = overview.credentialReminder;
 
   return (
     <main className="monitor-shell">
+      <CredentialReminderPopup reminder={credentialReminder} />
       <section className="hero-panel">
         <div>
           <p className="eyebrow">Stock First Console</p>
@@ -123,11 +148,67 @@ export default async function HomePage({
           tone={financeRejectCount > 0 ? "down" : "neutral"}
         />
         <MetricCard label="avg top probability" value={formatRatio(avgTopProbability)} />
+        <MetricCard label="kiwoom key expiry" value={formatDate(credentialReminder?.expiresAt ?? null)} />
         <MetricCard
           label="latest stock hit ratio"
           value={latestStockPerformance ? formatRatio(latestStockPerformance.hitRatio) : "-"}
           tone={latestStockPerformance && latestStockPerformance.hitRatio >= 0.5 ? "up" : "neutral"}
         />
+      </section>
+
+      <section className="panel">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">Evaluation backfill</p>
+            <h2>Historical evaluation load status</h2>
+            <small>Shows whether prediction evaluation rows are still being loaded for the active models.</small>
+          </div>
+        </div>
+        <div className="metrics-grid">
+          <MetricCard
+            label="backfill state"
+            value={backfillStatus.isRunning ? "Running" : "Idle"}
+            tone={backfillStatus.isRunning ? "up" : "neutral"}
+          />
+          <MetricCard label="running queries" value={String(backfillStatus.runningQueryCount)} />
+          <MetricCard label="started" value={formatDateTime(backfillStatus.startedAt)} />
+          <MetricCard label="elapsed" value={formatElapsedSeconds(backfillStatus.elapsedSeconds)} />
+        </div>
+        <div className="table-block">
+          <div className="table-row header policy-row">
+            <span>Model</span>
+            <span>Loaded range</span>
+            <span>Latest target</span>
+            <span>Status</span>
+          </div>
+          {backfillStatus.items.map((row) => (
+            <div className="table-row policy-row" key={`${row.modelType}-${row.modelVersion}`}>
+              <span>
+                <strong>{row.modelType}</strong>
+                <small>{row.modelVersion}</small>
+              </span>
+              <span>
+                <strong>{formatDate(row.evalMin)} ~ {formatDate(row.evalMax)}</strong>
+                <small>{row.evalCount.toLocaleString("en-US")} rows</small>
+              </span>
+              <span>
+                <strong>{formatDate(row.maxPredictionDate)}</strong>
+                <small>
+                  {row.progressDays === null || row.totalDays === null
+                    ? "-"
+                    : `${row.progressDays}/${row.totalDays} days`}
+                </small>
+              </span>
+              <span>
+                <strong>{row.isComplete ? "Complete" : "Loading"}</strong>
+                <small>{row.isComplete ? "evaluation fully loaded" : "historical rows still missing"}</small>
+              </span>
+            </div>
+          ))}
+          {backfillStatus.items.length === 0 ? (
+            <div className="table-empty">No active model backfill status is available.</div>
+          ) : null}
+        </div>
       </section>
 
       <section className="panel">

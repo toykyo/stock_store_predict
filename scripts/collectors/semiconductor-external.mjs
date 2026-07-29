@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 
+import { withClient } from "../lib/db.mjs";
 import { getEnv } from "../lib/env.mjs";
 import { TSMC_MONTHLY_REVENUE_BOOTSTRAP_ROWS } from "../data/tsmc-monthly-revenue-bootstrap.mjs";
 import { fetchArrayBuffer, fetchJson, fetchText } from "../lib/http.mjs";
@@ -25,9 +26,19 @@ function normalizeDate(value) {
     return null;
   }
 
+  if (value instanceof Date) {
+    const time = value.getTime();
+    return Number.isFinite(time) ? value.toISOString().slice(0, 10) : null;
+  }
+
   const text = String(value).trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
     return text;
+  }
+
+  const isoDateTimeMatch = text.match(/^(\d{4}-\d{2}-\d{2})[t\s]/i);
+  if (isoDateTimeMatch) {
+    return isoDateTimeMatch[1];
   }
 
   if (/^\d{8}$/.test(text)) {
@@ -90,6 +101,124 @@ function buildPlannedResult(collector, detail, source = null) {
     source,
     row: null,
     rows: [],
+  };
+}
+
+const DB_TABLE_EXTERNAL_CONFIG = {
+  SEMICONDUCTOR_AI_CAPEX: {
+    factorKeys: [
+      "semiconductor_ai_capex_value",
+      "semiconductor_ai_capex_yoy",
+      "semiconductor_ai_capex_qoq",
+      "semiconductor_ai_capex_regime_score",
+    ],
+    rowMapping: {
+      semiconductor_ai_capex_value: "ai_capex_value",
+      semiconductor_ai_capex_yoy: "ai_capex_yoy",
+      semiconductor_ai_capex_qoq: "ai_capex_qoq",
+      semiconductor_ai_capex_regime_score: "ai_capex_regime_score",
+    },
+  },
+  SEMICONDUCTOR_FOUNDRY_PROXY: {
+    factorKeys: [
+      "semiconductor_tsmc_revenue_value",
+      "semiconductor_tsmc_revenue_mom",
+      "semiconductor_tsmc_revenue_yoy",
+      "semiconductor_foundry_cycle_score",
+    ],
+    rowMapping: {
+      semiconductor_tsmc_revenue_value: "tsmc_revenue_value",
+      semiconductor_tsmc_revenue_mom: "tsmc_revenue_mom",
+      semiconductor_tsmc_revenue_yoy: "tsmc_revenue_yoy",
+      semiconductor_foundry_cycle_score: "foundry_cycle_score",
+    },
+  },
+  SEMICONDUCTOR_MEMORY: {
+    factorKeys: [
+      "semiconductor_dram_price_spot",
+      "semiconductor_dram_price_return_5d",
+      "semiconductor_nand_price_spot",
+      "semiconductor_nand_price_return_5d",
+      "semiconductor_hbm_supply_signal",
+      "semiconductor_memory_cycle_score",
+    ],
+    rowMapping: {
+      semiconductor_dram_price_spot: "dram_price_spot",
+      semiconductor_dram_price_return_5d: "dram_price_return_5d",
+      semiconductor_nand_price_spot: "nand_price_spot",
+      semiconductor_nand_price_return_5d: "nand_price_return_5d",
+      semiconductor_hbm_supply_signal: "hbm_supply_signal",
+      semiconductor_memory_cycle_score: "memory_cycle_score",
+    },
+  },
+};
+
+async function loadRowsFromDbTable(prefix) {
+  const config = DB_TABLE_EXTERNAL_CONFIG[prefix];
+  if (!config) {
+    return {
+      rows: [],
+      source: null,
+      sourceMode: "db_table",
+      state: "planned",
+      detail: `${prefix} is not mapped for db_table mode.`,
+      fallbackUsed: false,
+    };
+  }
+
+  const rows = await withClient(async (client) => {
+    const { rows: factorRows } = await client.query(
+      `
+        select
+          trade_date,
+          factor_key,
+          factor_value,
+          factor_unit,
+          source_name,
+          source_series_id,
+          source_mode,
+          note
+        from semiconductor_external_factor_daily
+        where factor_key = any($1::varchar[])
+        order by trade_date, factor_key
+      `,
+      [config.factorKeys],
+    );
+
+    const grouped = new Map();
+    for (const factorRow of factorRows) {
+      const tradeDate = normalizeDate(factorRow.trade_date);
+      if (!tradeDate) {
+        continue;
+      }
+
+      if (!grouped.has(tradeDate)) {
+        grouped.set(tradeDate, {
+          trade_date: tradeDate,
+        });
+      }
+
+      const bucket = grouped.get(tradeDate);
+      const mappedKey = config.rowMapping[factorRow.factor_key];
+      if (mappedKey) {
+        bucket[mappedKey] = toNumber(factorRow.factor_value);
+      }
+      bucket.series_id ??= factorRow.source_series_id ?? null;
+      bucket.note ??= factorRow.note ?? null;
+    }
+
+    return [...grouped.values()].sort((left, right) => left.trade_date.localeCompare(right.trade_date));
+  });
+
+  return {
+    rows: normalizeExternalRows(rows),
+    source: "db://semiconductor_external_factor_daily",
+    sourceMode: "db_table",
+    state: rows.length > 0 ? "completed" : "empty",
+    detail: rows.length > 0
+      ? `Loaded ${rows.length} row(s) from semiconductor_external_factor_daily.`
+      : "No semiconductor external DB rows were found.",
+    fallbackUsed: false,
   };
 }
 
@@ -1022,6 +1151,76 @@ function mapFoundryProxyFactorRows(rows, loaded) {
   });
 }
 
+function mapMemoryFactorRows(rows, loaded) {
+  return rows.flatMap((row) => {
+    const sourceSeriesId = getValueByAliases(row, ["series_id", "series", "source_series_id"]);
+    const note = getValueByAliases(row, ["note", "memo"]);
+
+    return [
+      buildExternalFactorRow({
+        tradeDate: row.trade_date,
+        factorKey: "semiconductor_dram_price_spot",
+        factorValue: toNumber(getValueByAliases(row, ["dram_price_spot", "dram_spot", "dram_price", "value"])),
+        factorUnit: "usd",
+        sourceName: loaded.source,
+        sourceSeriesId,
+        sourceMode: loaded.sourceMode,
+        note,
+      }),
+      buildExternalFactorRow({
+        tradeDate: row.trade_date,
+        factorKey: "semiconductor_dram_price_return_5d",
+        factorValue: toNumber(getValueByAliases(row, ["dram_price_return_5d", "dram_return_5d"])),
+        factorUnit: "ratio",
+        sourceName: loaded.source,
+        sourceSeriesId,
+        sourceMode: loaded.sourceMode,
+        note,
+      }),
+      buildExternalFactorRow({
+        tradeDate: row.trade_date,
+        factorKey: "semiconductor_nand_price_spot",
+        factorValue: toNumber(getValueByAliases(row, ["nand_price_spot", "nand_spot", "nand_price"])),
+        factorUnit: "usd",
+        sourceName: loaded.source,
+        sourceSeriesId,
+        sourceMode: loaded.sourceMode,
+        note,
+      }),
+      buildExternalFactorRow({
+        tradeDate: row.trade_date,
+        factorKey: "semiconductor_nand_price_return_5d",
+        factorValue: toNumber(getValueByAliases(row, ["nand_price_return_5d", "nand_return_5d"])),
+        factorUnit: "ratio",
+        sourceName: loaded.source,
+        sourceSeriesId,
+        sourceMode: loaded.sourceMode,
+        note,
+      }),
+      buildExternalFactorRow({
+        tradeDate: row.trade_date,
+        factorKey: "semiconductor_hbm_supply_signal",
+        factorValue: toNumber(getValueByAliases(row, ["hbm_supply_signal", "hbm_signal", "hbm_tightness_signal"])),
+        factorUnit: "score",
+        sourceName: loaded.source,
+        sourceSeriesId,
+        sourceMode: loaded.sourceMode,
+        note,
+      }),
+      buildExternalFactorRow({
+        tradeDate: row.trade_date,
+        factorKey: "semiconductor_memory_cycle_score",
+        factorValue: toNumber(getValueByAliases(row, ["memory_cycle_score", "memory_regime_score", "memory_cycle_regime"])),
+        factorUnit: "score",
+        sourceName: loaded.source,
+        sourceSeriesId,
+        sourceMode: loaded.sourceMode,
+        note,
+      }),
+    ].filter((item) => item.factor_value !== null);
+  });
+}
+
 function loadEmbeddedTsmcBootstrapRows() {
   return enrichFoundryRows(
     TSMC_MONTHLY_REVENUE_BOOTSTRAP_ROWS.map((row) => ({
@@ -1035,7 +1234,7 @@ function getFallbackSourceMode(prefix) {
   return getEnv(`${prefix}_FALLBACK_MODE`, "").trim().toLowerCase();
 }
 
-function buildFallbackRows(prefix, baseDetail) {
+async function buildFallbackRows(prefix, baseDetail) {
   const fallbackMode = getFallbackSourceMode(prefix);
 
   if (!fallbackMode || fallbackMode === "none") {
@@ -1053,6 +1252,15 @@ function buildFallbackRows(prefix, baseDetail) {
     };
   }
 
+  if (fallbackMode === "db_table") {
+    const loaded = await loadRowsFromDbTable(prefix);
+    return {
+      ...loaded,
+      detail: `${baseDetail} Falling back to semiconductor_external_factor_daily. ${loaded.detail}`,
+      fallbackUsed: true,
+    };
+  }
+
   return {
     rows: [],
     source: null,
@@ -1066,8 +1274,12 @@ function buildFallbackRows(prefix, baseDetail) {
 async function loadExternalRows(prefix) {
   const sourceMode = getEnv(`${prefix}_SOURCE_MODE`, "csv").trim().toLowerCase();
   try {
+    if (sourceMode === "db_table") {
+      return await loadRowsFromDbTable(prefix);
+    }
+
     if (sourceMode === "sec_companyfacts_rollup") {
-      return loadAiCapexRowsFromSec();
+      return await loadAiCapexRowsFromSec();
     }
 
     if (sourceMode === "company_csv_rollup") {
@@ -1267,7 +1479,7 @@ async function loadExternalRows(prefix) {
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const fallback = buildFallbackRows(prefix, `${prefix} primary source failed: ${message}`);
+    const fallback = await buildFallbackRows(prefix, `${prefix} primary source failed: ${message}`);
     if (fallback) {
       return fallback;
     }
@@ -1389,6 +1601,69 @@ export async function collectSemiconductorFoundryProxyFactors(tradeDate) {
       ),
       semiconductor_foundry_cycle_score: toNumber(
         getValueByAliases(matched, ["foundry_cycle_score", "cycle_score", "score"]),
+      ),
+      collected_at: new Date().toISOString(),
+    },
+    rows: factorRows,
+  };
+}
+
+export async function collectSemiconductorMemoryFactors(tradeDate) {
+  let loaded;
+  try {
+    loaded = await loadExternalRows("SEMICONDUCTOR_MEMORY");
+  } catch (error) {
+    return {
+      collector: "collectSemiconductorMemoryFactors",
+      status: "warning",
+      detail: error instanceof Error ? error.message : String(error),
+      source: null,
+      row: null,
+      rows: [],
+    };
+  }
+
+  if (loaded.state !== "completed") {
+    return buildPlannedResult("collectSemiconductorMemoryFactors", loaded.detail, loaded.source);
+  }
+
+  const matched = findLatestRow(loaded.rows, tradeDate);
+  if (!matched) {
+    return {
+      collector: "collectSemiconductorMemoryFactors",
+      status: "empty",
+      detail: `No semiconductor memory factor row found on or before ${tradeDate}.`,
+      source: loaded.source,
+      row: null,
+      rows: mapMemoryFactorRows(loaded.rows, loaded),
+    };
+  }
+
+  const factorRows = mapMemoryFactorRows(loaded.rows, loaded);
+  return {
+    collector: "collectSemiconductorMemoryFactors",
+    status: loaded.fallbackUsed ? "warning" : "completed",
+    detail: `Semiconductor memory factors loaded. source_date=${matched.trade_date} raw_rows=${factorRows.length}${loaded.fallbackUsed ? ` fallback=${loaded.sourceMode}` : ""} | ${loaded.detail}`,
+    source: loaded.source,
+    row: {
+      trade_date: tradeDate,
+      semiconductor_dram_price_spot: toNumber(
+        getValueByAliases(matched, ["dram_price_spot", "dram_spot", "dram_price", "value"]),
+      ),
+      semiconductor_dram_price_return_5d: toNumber(
+        getValueByAliases(matched, ["dram_price_return_5d", "dram_return_5d"]),
+      ),
+      semiconductor_nand_price_spot: toNumber(
+        getValueByAliases(matched, ["nand_price_spot", "nand_spot", "nand_price"]),
+      ),
+      semiconductor_nand_price_return_5d: toNumber(
+        getValueByAliases(matched, ["nand_price_return_5d", "nand_return_5d"]),
+      ),
+      semiconductor_hbm_supply_signal: toNumber(
+        getValueByAliases(matched, ["hbm_supply_signal", "hbm_signal", "hbm_tightness_signal"]),
+      ),
+      semiconductor_memory_cycle_score: toNumber(
+        getValueByAliases(matched, ["memory_cycle_score", "memory_regime_score", "memory_cycle_regime"]),
       ),
       collected_at: new Date().toISOString(),
     },

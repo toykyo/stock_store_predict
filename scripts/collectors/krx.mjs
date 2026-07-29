@@ -53,6 +53,42 @@ async function fetchKrxSequential(urls, tradeDate, delayMs = 120) {
   return payloads;
 }
 
+function getEmptyRetryCount() {
+  const configured = Number(getEnv("KRX_EMPTY_RETRY_COUNT", "2"));
+  return Number.isFinite(configured) && configured >= 0 ? configured : 2;
+}
+
+function getEmptyRetryBackoffMs() {
+  const configured = Number(getEnv("KRX_EMPTY_RETRY_BACKOFF_MS", "5000"));
+  return Number.isFinite(configured) && configured > 0 ? configured : 5000;
+}
+
+async function retryOnEmptyRows(fetchRows) {
+  const maxRetries = getEmptyRetryCount();
+  const backoffMs = getEmptyRetryBackoffMs();
+
+  let lastRows = [];
+  let attempts = 0;
+
+  while (attempts <= maxRetries) {
+    attempts += 1;
+    lastRows = await fetchRows();
+    if (lastRows.length > 0 || attempts > maxRetries) {
+      return {
+        rows: lastRows,
+        attempts,
+      };
+    }
+
+    await sleep(backoffMs);
+  }
+
+  return {
+    rows: lastRows,
+    attempts,
+  };
+}
+
 function pending(collector, detail) {
   return {
     collector,
@@ -156,14 +192,16 @@ export async function collectStockMaster(tradeDate) {
     );
   }
 
-  const [kospiPayload, kosdaqPayload] = await fetchKrxSequential([kospiUrl, kosdaqUrl], tradeDate);
-
-  const rows = [...mapMasterRows(kospiPayload), ...mapMasterRows(kosdaqPayload)];
+  const result = await retryOnEmptyRows(async () => {
+    const [kospiPayload, kosdaqPayload] = await fetchKrxSequential([kospiUrl, kosdaqUrl], tradeDate);
+    return [...mapMasterRows(kospiPayload), ...mapMasterRows(kosdaqPayload)];
+  });
+  const rows = result.rows;
 
   return {
     collector: "collectStockMaster",
     status: rows.length > 0 ? "completed" : "empty",
-    detail: `KRX stock master rows fetched: ${rows.length}`,
+    detail: `KRX stock master rows fetched: ${rows.length}${result.attempts > 1 ? ` (attempts=${result.attempts})` : ""}`,
     source: getEnv("KRX_OPEN_API_BASE_URL", "https://openapi.krx.co.kr"),
     row: null,
     rows,
@@ -205,13 +243,16 @@ export async function collectStockDailySnapshot(tradeDate) {
     );
   }
 
-  const payloads = await fetchKrxSequential([kospiUrl, kosdaqUrl], tradeDate);
-  const rows = payloads.flatMap((payload) => mapStockDailyRows(payload, tradeDate));
+  const result = await retryOnEmptyRows(async () => {
+    const payloads = await fetchKrxSequential([kospiUrl, kosdaqUrl], tradeDate);
+    return payloads.flatMap((payload) => mapStockDailyRows(payload, tradeDate));
+  });
+  const rows = result.rows;
 
   return {
     collector: "collectStockDailySnapshot",
     status: rows.length > 0 ? "completed" : "empty",
-    detail: `KRX stock daily rows fetched: ${rows.length}`,
+    detail: `KRX stock daily rows fetched: ${rows.length}${result.attempts > 1 ? ` (attempts=${result.attempts})` : ""}`,
     source: getEnv("KRX_OPEN_API_BASE_URL", "https://openapi.krx.co.kr"),
     row: null,
     rows,

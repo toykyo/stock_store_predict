@@ -439,6 +439,29 @@ a {
   box-shadow: var(--shadow);
 }
 
+.reminder-panel {
+  width: min(720px, calc(100vw - 48px));
+  border-color: rgba(181, 75, 43, 0.35);
+  box-shadow: 0 24px 60px rgba(117, 50, 27, 0.18);
+}
+
+.reminder-copy {
+  display: grid;
+  gap: 10px;
+  padding: 4px 2px 2px;
+}
+
+.reminder-copy strong {
+  color: var(--down);
+  font-size: 20px;
+}
+
+.reminder-copy p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
 .dialog-header {
   display: flex;
   justify-content: space-between;

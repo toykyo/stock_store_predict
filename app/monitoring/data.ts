@@ -1,7 +1,9 @@
 import { Pool, type PoolClient } from "pg";
 
 import type {
+  CredentialReminderStatus,
   CurrentSectorStockRow,
+  EvaluationBackfillStatus,
   MonitoringOverview,
   PredictedSectorStockRow,
   PredictionHistoryDetail,
@@ -49,6 +51,88 @@ function toNumber(value: unknown) {
 
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function daysBetweenInclusive(from: string | null, to: string | null) {
+  if (!from || !to) {
+    return null;
+  }
+
+  const fromDate = new Date(`${from}T00:00:00Z`);
+  const toDate = new Date(`${to}T00:00:00Z`);
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+    return null;
+  }
+
+  const diffMs = toDate.getTime() - fromDate.getTime();
+  return diffMs < 0 ? null : Math.floor(diffMs / 86400000) + 1;
+}
+
+function parseDateOnly(value: string | null | undefined) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return null;
+  }
+
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function addDays(date: Date, days: number) {
+  const next = new Date(date);
+  next.setUTCDate(next.getUTCDate() + days);
+  return next;
+}
+
+function diffDays(from: Date, to: Date) {
+  const fromUtc = Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate());
+  const toUtc = Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate());
+  return Math.floor((toUtc - fromUtc) / 86400000);
+}
+
+function getTodayDateText() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function getKiwoomCredentialReminderStatus(): CredentialReminderStatus | null {
+  const issuedAt = process.env.KIWOOM_CREDENTIAL_ISSUED_AT?.trim() ?? "";
+  const issuedDate = parseDateOnly(issuedAt);
+  if (!issuedDate) {
+    return null;
+  }
+
+  const validDays = Number(process.env.KIWOOM_CREDENTIAL_VALID_DAYS ?? "90");
+  const reminderLeadDays = Number(process.env.KIWOOM_CREDENTIAL_REMINDER_DAYS ?? "0");
+  const normalizedValidDays = Number.isFinite(validDays) && validDays > 0 ? validDays : 90;
+  const normalizedReminderLeadDays =
+    Number.isFinite(reminderLeadDays) && reminderLeadDays >= 0 ? reminderLeadDays : 0;
+
+  const expiresDate = addDays(issuedDate, normalizedValidDays);
+  const todayText = getTodayDateText();
+  const todayDate = parseDateOnly(todayText);
+  if (!todayDate) {
+    return null;
+  }
+
+  const daysUntilExpiry = diffDays(todayDate, expiresDate);
+  const isExpired = daysUntilExpiry < 0;
+  const isReminderWindow = daysUntilExpiry <= normalizedReminderLeadDays;
+
+  return {
+    service: "Kiwoom App Key / Secret Key",
+    issuedAt,
+    expiresAt: expiresDate.toISOString().slice(0, 10),
+    validDays: normalizedValidDays,
+    reminderLeadDays: normalizedReminderLeadDays,
+    today: todayText,
+    daysUntilExpiry,
+    isReminderWindow,
+    isExpired,
+  };
 }
 
 const STOCK_FINANCIAL_REASON_FALLBACK_SQL = `
@@ -179,6 +263,135 @@ async function queryLatestAdjustments(client: PoolClient): Promise<{ rows: Recor
 
     throw error;
   }
+}
+
+async function getEvaluationBackfillStatus(
+  client: PoolClient,
+  activeModels: Array<{ modelVersion: string; modelType: string }>,
+): Promise<EvaluationBackfillStatus> {
+  const activeSectorModelVersion = activeModels.find((entry) => entry.modelType === "sector")?.modelVersion ?? null;
+  const activeStockModelVersion = activeModels.find((entry) => entry.modelType === "stock")?.modelVersion ?? null;
+
+  const [progressResult, runningResult, autovacuumResult] = await Promise.all([
+    client.query(
+      `
+        with active as (
+          select model_version, model_type
+          from model_registry
+          where status = 'active'
+            and model_type in ('sector', 'stock')
+        )
+        select * from (
+          select
+            'sector'::varchar as model_type,
+            a.model_version,
+            count(e.*)::integer as eval_count,
+            min(e.prediction_date) as eval_min,
+            max(e.prediction_date) as eval_max,
+            (
+              select max(prediction_date)
+              from sector_prediction_daily p
+              where p.model_version = a.model_version
+            ) as max_prediction_date
+          from active a
+          left join prediction_evaluation_daily e
+            on e.model_version = a.model_version
+           and e.entity_type = 'sector'
+          where a.model_type = 'sector'
+          group by a.model_version
+
+          union all
+
+          select
+            'stock'::varchar as model_type,
+            a.model_version,
+            count(e.*)::integer as eval_count,
+            min(e.prediction_date) as eval_min,
+            max(e.prediction_date) as eval_max,
+            (
+              select max(prediction_date)
+              from stock_prediction_daily p
+              where p.model_version = a.model_version
+            ) as max_prediction_date
+          from active a
+          left join prediction_evaluation_daily e
+            on e.model_version = a.model_version
+           and e.entity_type = 'stock'
+          where a.model_type = 'stock'
+          group by a.model_version
+        ) s
+        order by model_type
+      `,
+    ),
+    client.query(
+      `
+        select
+          count(*)::integer as running_query_count,
+          min(query_start) as started_at,
+          max(extract(epoch from current_timestamp - query_start))::integer as elapsed_seconds
+        from pg_stat_activity
+        where datname = current_database()
+          and pid <> pg_backend_pid()
+          and (
+            query ilike 'insert into prediction_evaluation_daily%'
+            or query ilike 'delete from prediction_evaluation_daily%'
+            or query ilike 'insert into sector_prediction_daily%'
+            or query ilike 'delete from sector_prediction_daily%'
+            or query ilike 'insert into stock_prediction_daily%'
+            or query ilike 'delete from stock_prediction_daily%'
+          )
+      `,
+    ),
+    client.query(
+      `
+        select
+          count(*)::integer as autovacuum_count,
+          min(query_start) as started_at,
+          max(extract(epoch from current_timestamp - query_start))::integer as elapsed_seconds
+        from pg_stat_activity
+        where datname = current_database()
+          and pid <> pg_backend_pid()
+          and query ilike 'autovacuum: VACUUM%prediction_evaluation_daily%'
+      `,
+    ),
+  ]);
+
+  const runningRow = runningResult.rows[0] ?? {};
+  const autovacuumRow = autovacuumResult.rows[0] ?? {};
+  const items: EvaluationBackfillStatus["items"] = progressResult.rows.map((row) => {
+    const modelType = String(row.model_type) === "sector" ? "sector" : "stock";
+    const evalMin = toDateText(row.eval_min);
+    const evalMax = toDateText(row.eval_max);
+    const maxPredictionDate = toDateText(row.max_prediction_date);
+    const progressDays = daysBetweenInclusive(evalMin, evalMax);
+    const totalDays = daysBetweenInclusive(evalMin, maxPredictionDate);
+
+    return {
+      modelType,
+      modelVersion: String(row.model_version),
+      evalCount: Number(row.eval_count ?? 0),
+      evalMin,
+      evalMax,
+      maxPredictionDate,
+      isComplete: Boolean(maxPredictionDate) && evalMax === maxPredictionDate,
+      progressDays,
+      totalDays,
+    };
+  });
+
+  return {
+    isRunning: Number(runningRow.running_query_count ?? 0) > 0,
+    runningQueryCount: Number(runningRow.running_query_count ?? 0),
+    startedAt: runningRow.started_at ? new Date(String(runningRow.started_at)).toISOString() : null,
+    elapsedSeconds: toNumber(runningRow.elapsed_seconds),
+    isAutovacuumRunning: Number(autovacuumRow.autovacuum_count ?? 0) > 0,
+    autovacuumCount: Number(autovacuumRow.autovacuum_count ?? 0),
+    autovacuumStartedAt: autovacuumRow.started_at ? new Date(String(autovacuumRow.started_at)).toISOString() : null,
+    autovacuumElapsedSeconds: toNumber(autovacuumRow.elapsed_seconds),
+    items: items.filter((item) =>
+      item.modelVersion === activeSectorModelVersion || item.modelVersion === activeStockModelVersion,
+    ),
+  };
 }
 
 export async function getSemiconductorExternalStatus(): Promise<SemiconductorExternalStatus> {
@@ -332,6 +545,8 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
     const activeSectorModelVersion = activeModels.find((entry) => entry.modelType === "sector")?.modelVersion ?? null;
     const activeStockModelVersion = activeModels.find((entry) => entry.modelType === "stock")?.modelVersion ?? null;
     const currentPolicies = getCurrentPolicies();
+    const credentialReminder = getKiwoomCredentialReminderStatus();
+    const evaluationBackfillStatus = await getEvaluationBackfillStatus(client, activeModels);
     const [macroSummaryResult, macroLatestResult] = await Promise.all([
       client.query(`
         select
@@ -817,6 +1032,8 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         vixReturn1d: toNumber(macroLatestRow.vix_return_1d),
       },
       semiconductorExternalStatus,
+      credentialReminder,
+      evaluationBackfillStatus,
     };
   } finally {
     client.release();

@@ -7,6 +7,7 @@ import {
   inferFinancialReportRequest,
 } from "./collectors/dart-financial.mjs";
 import { collectAlphaVantageChinaProxy } from "./collectors/alpha-vantage.mjs";
+import { collectChinaMacroFactors } from "./collectors/china-macro.mjs";
 import { collectEcosFactors } from "./collectors/ecos.mjs";
 import { collectFredFactors } from "./collectors/fred.mjs";
 import {
@@ -17,6 +18,7 @@ import {
 import {
   collectSemiconductorAiCapexFactors,
   collectSemiconductorFoundryProxyFactors,
+  collectSemiconductorMemoryFactors,
 } from "./collectors/semiconductor-external.mjs";
 import {
   collectKiwoomForeignOwnership,
@@ -1007,24 +1009,29 @@ async function executeStep(stepName, tradeDate, mode) {
         collectEcosFactors(tradeDate),
         collectFredFactors(tradeDate),
         collectAlphaVantageChinaProxy(tradeDate),
+        collectChinaMacroFactors(tradeDate),
         collectYahooGoldFactors(tradeDate),
         collectYahooCopperFactors(tradeDate),
         collectYahooSemiconductorPeerFactors(tradeDate),
         collectSemiconductorAiCapexFactors(tradeDate),
         collectSemiconductorFoundryProxyFactors(tradeDate),
+        collectSemiconductorMemoryFactors(tradeDate),
       ]);
       const krx = settledCollectorResult(results[0], "collectMarketFactors");
       const ecos = settledCollectorResult(results[1], "collectEcosFactors");
       const fred = settledCollectorResult(results[2], "collectFredFactors");
       const alphaVantage = settledCollectorResult(results[3], "collectAlphaVantageChinaProxy");
-      const yahooGold = settledCollectorResult(results[4], "collectYahooGoldFactors");
-      const yahooCopper = settledCollectorResult(results[5], "collectYahooCopperFactors");
-      const yahooSemiconductorPeers = settledCollectorResult(results[6], "collectYahooSemiconductorPeerFactors");
-      const semiconductorAiCapex = settledCollectorResult(results[7], "collectSemiconductorAiCapexFactors");
-      const semiconductorFoundryProxy = settledCollectorResult(results[8], "collectSemiconductorFoundryProxyFactors");
+      const chinaMacro = settledCollectorResult(results[4], "collectChinaMacroFactors");
+      const yahooGold = settledCollectorResult(results[5], "collectYahooGoldFactors");
+      const yahooCopper = settledCollectorResult(results[6], "collectYahooCopperFactors");
+      const yahooSemiconductorPeers = settledCollectorResult(results[7], "collectYahooSemiconductorPeerFactors");
+      const semiconductorAiCapex = settledCollectorResult(results[8], "collectSemiconductorAiCapexFactors");
+      const semiconductorFoundryProxy = settledCollectorResult(results[9], "collectSemiconductorFoundryProxyFactors");
+      const semiconductorMemory = settledCollectorResult(results[10], "collectSemiconductorMemoryFactors");
       const semiconductorExternalRows = [
         ...(semiconductorAiCapex.rows ?? []),
         ...(semiconductorFoundryProxy.rows ?? []),
+        ...(semiconductorMemory.rows ?? []),
       ];
       const semiconductorExternalPersisted = await maybePersistSemiconductorExternalFactors(
         semiconductorExternalRows,
@@ -1034,11 +1041,13 @@ async function executeStep(stepName, tradeDate, mode) {
         ecos.row,
         fred.row,
         alphaVantage.row,
+        chinaMacro.row,
         yahooGold.row,
         yahooCopper.row,
         yahooSemiconductorPeers.row,
         semiconductorAiCapex.row,
         semiconductorFoundryProxy.row,
+        semiconductorMemory.row,
       );
       const persisted = krx.status === "completed" ? await maybePersistMarketFactors(mergedRow) : false;
       const statuses = [
@@ -1046,11 +1055,13 @@ async function executeStep(stepName, tradeDate, mode) {
         ecos.status,
         fred.status,
         alphaVantage.status,
+        chinaMacro.status,
         yahooGold.status,
         yahooCopper.status,
         yahooSemiconductorPeers.status,
         semiconductorAiCapex.status,
         semiconductorFoundryProxy.status,
+        semiconductorMemory.status,
       ];
       const status = statuses.includes("completed")
         ? krx.status === "completed"
@@ -1068,11 +1079,13 @@ async function executeStep(stepName, tradeDate, mode) {
           ecos.detail,
           fred.detail,
           alphaVantage.detail,
+          chinaMacro.detail,
           yahooGold.detail,
           yahooCopper.detail,
           yahooSemiconductorPeers.detail,
           semiconductorAiCapex.detail,
           semiconductorFoundryProxy.detail,
+          semiconductorMemory.detail,
           semiconductorExternalPersisted
             ? `semiconductor_external_factor_daily upserted (${semiconductorExternalRows.length} rows).`
             : semiconductorExternalRows.length > 0
@@ -1229,6 +1242,16 @@ async function persistRunToDb(payload) {
 }
 
 async function run() {
+  if (String(getEnv("BATCH_DEBUG_ARGS", "false")).toLowerCase() === "true") {
+    const args = parseArgs(process.argv.slice(2));
+    console.log(JSON.stringify({
+      argv: process.argv.slice(2),
+      parsed: args,
+      targets: buildRunTargets(args),
+    }, null, 2));
+    return;
+  }
+
   const args = parseArgs(process.argv.slice(2));
   const runId = `${args.mode}-${Date.now()}`;
   const targets = buildRunTargets(args);

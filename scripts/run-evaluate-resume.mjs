@@ -7,11 +7,24 @@ function parseArgs(argv) {
     sectorMaxDates: 10,
     stockMaxDates: 20,
     maxPasses: 40,
+    modelType: "all",
   };
 
   for (let index = 0; index < argv.length; index += 1) {
     const raw = argv[index];
     if (!raw.startsWith("--")) {
+      continue;
+    }
+
+    if (raw === "--modelType" || raw.startsWith("--modelType=")) {
+      const value = raw.includes("=") ? raw.split("=")[1] : argv[index + 1];
+      if (value === "stock" || value === "sector" || value === "all") {
+        args.modelType = value;
+      }
+
+      if (!raw.includes("=") && value && !value.startsWith("--")) {
+        index += 1;
+      }
       continue;
     }
 
@@ -42,6 +55,7 @@ function parseArgs(argv) {
     if (!valueFromEquals) {
       index += 1;
     }
+    continue;
   }
 
   return args;
@@ -52,13 +66,24 @@ function toDateText(value) {
     return null;
   }
 
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+
   if (value instanceof Date) {
-    return value.toISOString().slice(0, 10);
+    return formatter.format(value);
   }
 
   const text = String(value);
   const matched = text.match(/\d{4}-\d{2}-\d{2}/);
   if (matched) {
+    const parsedMatched = new Date(text);
+    if (!Number.isNaN(parsedMatched.getTime())) {
+      return formatter.format(parsedMatched);
+    }
     return matched[0];
   }
 
@@ -67,7 +92,7 @@ function toDateText(value) {
     return text;
   }
 
-  return parsed.toISOString().slice(0, 10);
+  return formatter.format(parsed);
 }
 
 function runNodeScript(args) {
@@ -143,11 +168,11 @@ async function getModelProgress(client, modelType) {
   };
 }
 
-async function runSectorResumeLoop(args) {
+async function runModelResumeLoop(modelType, maxDates, maxPasses) {
   const progressLog = [];
 
-  for (let pass = 1; pass <= args.maxPasses; pass += 1) {
-    const before = await withClient((client) => getModelProgress(client, "sector"));
+  for (let pass = 1; pass <= maxPasses; pass += 1) {
+    const before = await withClient((client) => getModelProgress(client, modelType));
     progressLog.push({ phase: "before", pass, ...before });
 
     if (!before.modelVersion || before.isUpToDate) {
@@ -157,11 +182,11 @@ async function runSectorResumeLoop(args) {
     await runNodeScript([
       "--env-file=.env",
       "scripts/evaluate-models.mjs",
-      "--modelType=sector",
-      `--maxDates=${args.sectorMaxDates}`,
+      `--modelType=${modelType}`,
+      `--maxDates=${maxDates}`,
     ]);
 
-    const after = await withClient((client) => getModelProgress(client, "sector"));
+    const after = await withClient((client) => getModelProgress(client, modelType));
     progressLog.push({ phase: "after", pass, ...after });
 
     if (after.isUpToDate) {
@@ -178,21 +203,22 @@ async function runSectorResumeLoop(args) {
 
 async function run() {
   const args = parseArgs(process.argv.slice(2));
+  const shouldRunStock = args.modelType === "all" || args.modelType === "stock";
+  const shouldRunSector = args.modelType === "all" || args.modelType === "sector";
 
-  await runNodeScript([
-    "--env-file=.env",
-    "scripts/evaluate-models.mjs",
-    "--modelType=stock",
-    `--maxDates=${args.stockMaxDates}`,
-  ]);
-
-  const sectorProgress = await runSectorResumeLoop(args);
+  const stockProgress = shouldRunStock
+    ? await runModelResumeLoop("stock", args.stockMaxDates, args.maxPasses)
+    : [];
+  const sectorProgress = shouldRunSector
+    ? await runModelResumeLoop("sector", args.sectorMaxDates, args.maxPasses)
+    : [];
   const finalStock = await withClient((client) => getModelProgress(client, "stock"));
   const finalSector = await withClient((client) => getModelProgress(client, "sector"));
 
   console.log(JSON.stringify({
     stock: finalStock,
     sector: finalSector,
+    stockProgress,
     sectorProgress,
   }, null, 2));
 }

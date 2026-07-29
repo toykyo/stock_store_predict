@@ -220,6 +220,42 @@ export type SemiconductorExternalStatus = {
   latestFactors: SemiconductorExternalFactorStatusRow[];
 };
 
+export type CredentialReminderStatus = {
+  service: string;
+  issuedAt: string | null;
+  expiresAt: string | null;
+  validDays: number;
+  reminderLeadDays: number;
+  today: string;
+  daysUntilExpiry: number | null;
+  isReminderWindow: boolean;
+  isExpired: boolean;
+};
+
+export type EvaluationBackfillItem = {
+  modelType: "sector" | "stock";
+  modelVersion: string;
+  evalCount: number;
+  evalMin: string | null;
+  evalMax: string | null;
+  maxPredictionDate: string | null;
+  isComplete: boolean;
+  progressDays: number | null;
+  totalDays: number | null;
+};
+
+export type EvaluationBackfillStatus = {
+  isRunning: boolean;
+  runningQueryCount: number;
+  startedAt: string | null;
+  elapsedSeconds: number | null;
+  isAutovacuumRunning: boolean;
+  autovacuumCount: number;
+  autovacuumStartedAt: string | null;
+  autovacuumElapsedSeconds: number | null;
+  items: EvaluationBackfillItem[];
+};
+
 export type MonitoringOverview = {
   dataStatus: {
     latestStockTradeDate: string | null;
@@ -251,6 +287,8 @@ export type MonitoringOverview = {
   latestAdjustments: ModelAdjustmentLogRow[];
   macroStatus: MacroStatus;
   semiconductorExternalStatus: SemiconductorExternalStatus;
+  credentialReminder: CredentialReminderStatus | null;
+  evaluationBackfillStatus: EvaluationBackfillStatus;
 };
 
 export type SectorTrendPoint = {
@@ -296,6 +334,16 @@ export function formatDate(value: string | null | undefined) {
     return "-";
   }
 
+  const parsed = new Date(value);
+  if (!Number.isNaN(parsed.getTime())) {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Seoul",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(parsed);
+  }
+
   return value.slice(0, 10);
 }
 
@@ -305,6 +353,7 @@ export function formatDateTime(value: string | null | undefined) {
   }
 
   return new Intl.DateTimeFormat("ko-KR", {
+    timeZone: "Asia/Seoul",
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value));
