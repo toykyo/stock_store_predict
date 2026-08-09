@@ -398,3 +398,13 @@ Financial data pipeline status
   - subgroup-internal ranking features from existing data
   - subgroup-specific flow interactions from existing Kiwoom data
   - external memory-cycle data such as DRAM / NAND / HBM proxies
+
+[18. 2026-08-04 Korea macro update]
+
+- DONE: kr_export_yoy
+- DONE: kr_consumer_sentiment
+- DONE: kr_leading_index_cycle
+- DONE: kr_unemployment_rate
+- DONE: kr_manufacturing_bsi
+- TODO: kr_semiconductor_export_yoy
+  - stable ECOS direct source not fixed yet

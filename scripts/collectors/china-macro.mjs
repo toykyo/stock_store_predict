@@ -179,6 +179,20 @@ function extractChinaPpiYoy(text) {
   return matched ? toNumber(matched[1]) : null;
 }
 
+function extractChinaIndustrialProductionYoy(text) {
+  const matched = text.match(
+    /value added of industrial enterprises above the designated size increased by\s+(-?\d+(?:\.\d+)?)%\s+year on year/i,
+  );
+  return matched ? toNumber(matched[1]) : null;
+}
+
+function extractChinaRetailSalesYoy(text) {
+  const matched = text.match(
+    /total retail sales of consumer goods (?:was|were)[^.]*?up by\s+(-?\d+(?:\.\d+)?)%\s+year on year/i,
+  );
+  return matched ? toNumber(matched[1]) : null;
+}
+
 async function collectNbsCpiPpi(tradeDate) {
   const [cpiRelease, ppiRelease] = await Promise.all([
     findLatestNbsRelease(tradeDate, /Consumer Price Index/i),
@@ -215,6 +229,38 @@ async function collectNbsCpiPpi(tradeDate) {
   return {
     row,
     detail: `NBS CPI/PPI parsed. ${detailParts.join(" | ")}`,
+  };
+}
+
+async function collectNbsIndustrialRetail(tradeDate) {
+  const release = await findLatestNbsRelease(
+    tradeDate,
+    /Industrial Production Performance|Total Retail Sales of Consumer Goods/i,
+  );
+
+  if (!release?.url) {
+    return {
+      row: {},
+      detail: "NBS industrial production / retail sales release not found.",
+    };
+  }
+
+  const html = await fetchText(release.url);
+  const text = normalizeWhitespace(html);
+  const industrialProductionYoy = extractChinaIndustrialProductionYoy(text);
+  const retailSalesYoy = extractChinaRetailSalesYoy(text);
+
+  const row = {};
+  if (industrialProductionYoy !== null) {
+    row.china_industrial_production_yoy = asDecimalPercent(industrialProductionYoy);
+  }
+  if (retailSalesYoy !== null) {
+    row.china_retail_sales_yoy = asDecimalPercent(retailSalesYoy);
+  }
+
+  return {
+    row,
+    detail: `NBS industrial/retail parsed. release_date=${release.releaseDate} url=${release.url}`,
   };
 }
 
@@ -278,6 +324,8 @@ function buildManualRow(tradeDate) {
     china_cpi_yoy: readManualValue("CHINA_MACRO_MANUAL_CPI_YOY") ?? undefined,
     china_ppi_yoy: readManualValue("CHINA_MACRO_MANUAL_PPI_YOY") ?? undefined,
     china_usdcny_close: readManualValue("CHINA_MACRO_MANUAL_USDCNY_CLOSE") ?? undefined,
+    china_industrial_production_yoy: readManualValue("CHINA_MACRO_MANUAL_INDUSTRIAL_PRODUCTION_YOY") ?? undefined,
+    china_retail_sales_yoy: readManualValue("CHINA_MACRO_MANUAL_RETAIL_SALES_YOY") ?? undefined,
     collected_at: new Date().toISOString(),
   };
 }
@@ -289,6 +337,8 @@ function hasAnyRowValue(row) {
     row.china_cpi_yoy,
     row.china_ppi_yoy,
     row.china_usdcny_close,
+    row.china_industrial_production_yoy,
+    row.china_retail_sales_yoy,
   ].some((value) => value !== undefined && value !== null);
 }
 
@@ -306,6 +356,16 @@ export async function collectChinaMacroFactors(tradeDate) {
   const sourceMode = String(getEnv("CHINA_MACRO_SOURCE_MODE", "manual_env")).toLowerCase();
 
   if (sourceMode === "manual_env") {
+    if (String(getEnv("CHINA_MACRO_MANUAL_INPUT_ENABLED", "false")).toLowerCase() !== "true") {
+      return {
+        collector: "collectChinaMacroFactors",
+        status: "planned",
+        detail: "Manual China macro input is disabled. Configure an automated source instead.",
+        source: "manual_env_disabled",
+        row: null,
+      };
+    }
+
     const row = buildManualRow(tradeDate);
     return {
       collector: "collectChinaMacroFactors",
@@ -346,6 +406,9 @@ export async function collectChinaMacroFactors(tradeDate) {
   let cpiPpiRow = {};
   let cpiPpiDetail = null;
   let cpiPpiBlocked = false;
+  let industrialRetailRow = {};
+  let industrialRetailDetail = null;
+  let industrialRetailBlocked = false;
 
   if (sourceMode === "nbs_fred_hybrid") {
     try {
@@ -369,35 +432,59 @@ export async function collectChinaMacroFactors(tradeDate) {
       failures.push(`china_cpi_ppi=${message}`);
       cpiPpiBlocked = true;
     }
+
+    try {
+      const industrialRetailResult = await collectNbsIndustrialRetail(tradeDate);
+      industrialRetailRow = industrialRetailResult.row ?? {};
+      industrialRetailDetail = industrialRetailResult.detail;
+      industrialRetailBlocked =
+        !industrialRetailRow.china_industrial_production_yoy || !industrialRetailRow.china_retail_sales_yoy;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`china_industrial_retail=${message}`);
+      industrialRetailBlocked = true;
+    }
   }
 
   const manufacturingPmi = await fetchFredObservationSafe(
     "china_pmi_manufacturing",
-    sourceMode === "fred" ? getEnv("CHINA_MACRO_PMI_MANUFACTURING_SERIES_ID", "") : "",
+    getEnv("CHINA_MACRO_PMI_MANUFACTURING_SERIES_ID", ""),
     tradeDate,
     failures,
   );
   const nonManufacturingPmi = await fetchFredObservationSafe(
     "china_pmi_non_manufacturing",
-    sourceMode === "fred" ? getEnv("CHINA_MACRO_PMI_NON_MANUFACTURING_SERIES_ID", "") : "",
+    getEnv("CHINA_MACRO_PMI_NON_MANUFACTURING_SERIES_ID", ""),
     tradeDate,
     failures,
   );
   const cpiYoy = await fetchFredObservationSafe(
     "china_cpi_yoy",
-    sourceMode === "fred" ? getEnv("CHINA_MACRO_CPI_YOY_SERIES_ID", "") : "",
+    getEnv("CHINA_MACRO_CPI_YOY_SERIES_ID", ""),
     tradeDate,
     failures,
   );
   const ppiYoy = await fetchFredObservationSafe(
     "china_ppi_yoy",
-    sourceMode === "fred" ? getEnv("CHINA_MACRO_PPI_YOY_SERIES_ID", "") : "",
+    getEnv("CHINA_MACRO_PPI_YOY_SERIES_ID", ""),
     tradeDate,
     failures,
   );
   const usdCny = await fetchFredObservationSafe(
     "china_usdcny_close",
     getEnv("CHINA_MACRO_USDCNY_SERIES_ID", ""),
+    tradeDate,
+    failures,
+  );
+  const industrialProductionYoy = await fetchFredObservationSafe(
+    "china_industrial_production_yoy",
+    getEnv("CHINA_MACRO_INDUSTRIAL_PRODUCTION_YOY_SERIES_ID", ""),
+    tradeDate,
+    failures,
+  );
+  const retailSalesYoy = await fetchFredObservationSafe(
+    "china_retail_sales_yoy",
+    getEnv("CHINA_MACRO_RETAIL_SALES_YOY_SERIES_ID", ""),
     tradeDate,
     failures,
   );
@@ -409,15 +496,19 @@ export async function collectChinaMacroFactors(tradeDate) {
     china_cpi_yoy: cpiPpiRow.china_cpi_yoy ?? (cpiYoy ? asDecimalPercent(cpiYoy.value) : undefined),
     china_ppi_yoy: cpiPpiRow.china_ppi_yoy ?? (ppiYoy ? asDecimalPercent(ppiYoy.value) : undefined),
     china_usdcny_close: usdCny?.value,
+    china_industrial_production_yoy:
+      industrialRetailRow.china_industrial_production_yoy ?? (industrialProductionYoy ? asDecimalPercent(industrialProductionYoy.value) : undefined),
+    china_retail_sales_yoy:
+      industrialRetailRow.china_retail_sales_yoy ?? (retailSalesYoy ? asDecimalPercent(retailSalesYoy.value) : undefined),
     collected_at: new Date().toISOString(),
   };
 
   const detailParts = [];
   if (manufacturingPmi) {
-    detailParts.push(`mfg_pmi=${manufacturingPmi.observationDate}`);
+    detailParts.push(`mfg_pmi_fred=${manufacturingPmi.observationDate}`);
   }
   if (nonManufacturingPmi) {
-    detailParts.push(`non_mfg_pmi=${nonManufacturingPmi.observationDate}`);
+    detailParts.push(`non_mfg_pmi_fred=${nonManufacturingPmi.observationDate}`);
   }
   if (pmiDetail) {
     detailParts.push(pmiDetail);
@@ -425,14 +516,23 @@ export async function collectChinaMacroFactors(tradeDate) {
   if (cpiPpiDetail) {
     detailParts.push(cpiPpiDetail);
   }
+  if (industrialRetailDetail) {
+    detailParts.push(industrialRetailDetail);
+  }
   if (cpiYoy) {
-    detailParts.push(`cpi=${cpiYoy.observationDate}`);
+    detailParts.push(`cpi_fred=${cpiYoy.observationDate}`);
   }
   if (ppiYoy) {
-    detailParts.push(`ppi=${ppiYoy.observationDate}`);
+    detailParts.push(`ppi_fred=${ppiYoy.observationDate}`);
   }
   if (usdCny) {
-    detailParts.push(`usdcny=${usdCny.observationDate}`);
+    detailParts.push(`usdcny_fred=${usdCny.observationDate}`);
+  }
+  if (industrialProductionYoy) {
+    detailParts.push(`industrial_prod_fred=${industrialProductionYoy.observationDate}`);
+  }
+  if (retailSalesYoy) {
+    detailParts.push(`retail_sales_fred=${retailSalesYoy.observationDate}`);
   }
   if (failures.length > 0) {
     detailParts.push(`failures=${failures.join(" | ")}`);
@@ -441,15 +541,15 @@ export async function collectChinaMacroFactors(tradeDate) {
   return {
     collector: "collectChinaMacroFactors",
     status: hasAnyRowValue(row)
-      ? pmiBlocked || cpiPpiBlocked || failures.length > 0
+      ? pmiBlocked || cpiPpiBlocked || industrialRetailBlocked || failures.length > 0
         ? "warning"
         : "completed"
-      : failures.length > 0 || pmiBlocked || cpiPpiBlocked
+      : failures.length > 0 || pmiBlocked || cpiPpiBlocked || industrialRetailBlocked
         ? "warning"
         : "empty",
     detail: detailParts.length > 0
-      ? `China macro FRED factors collected. ${detailParts.join(" | ")}`
-      : "China macro FRED factors returned no usable rows.",
+      ? `China macro factors collected. source_mode=${sourceMode} ${detailParts.join(" | ")}`
+      : `China macro factors returned no usable rows. source_mode=${sourceMode}`,
     source: getEnv("FRED_BASE_URL", "https://api.stlouisfed.org/fred"),
     row: hasAnyRowValue(row) ? row : null,
   };

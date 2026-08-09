@@ -319,6 +319,33 @@ function mapKiwoomStockInfoPayload(payload, fallbackTicker, tradeDate) {
   };
 }
 
+function mapKiwoomBasicFinancialPayload(payload, fallbackTicker, tradeDate) {
+  const ticker = payload?.stk_cd ?? fallbackTicker;
+  if (!ticker) {
+    return null;
+  }
+
+  return {
+    trade_date: tradeDate,
+    ticker,
+    stock_name: payload?.stk_nm ?? null,
+    settlement_month: toNumber(payload?.setl_mm),
+    capital_hundred_mil: toNumber(payload?.cap),
+    market_cap_hundred_mil: toNumber(payload?.mac),
+    foreign_limit_exhaustion_rate: asDecimalPercentFromSignedText(payload?.for_exh_rt),
+    credit_ratio: asDecimalPercentFromSignedText(payload?.crd_rt),
+    per: toNumber(payload?.per),
+    eps: toNumber(payload?.eps),
+    roe: asDecimalPercentFromSignedText(payload?.roe),
+    pbr: toNumber(payload?.pbr),
+    enterprise_value: toNumber(payload?.ev),
+    bps: toNumber(payload?.bps),
+    revenue_hundred_mil: toNumber(payload?.sale_amt),
+    operating_income_hundred_mil: toNumber(payload?.bus_pro),
+    net_income_hundred_mil: toNumber(payload?.cup_nga),
+  };
+}
+
 async function getTradeDateTickers(tradeDate, limit = null) {
   return withClient(async (client) => {
     const snapshotResult = await client.query(
@@ -1163,5 +1190,37 @@ export async function collectKiwoomStockInfo(tradeDate, options = {}) {
     rows: classificationRows,
     classificationRows,
     masterRows,
+  };
+}
+
+export async function collectKiwoomBasicFinancials(tradeDate, options = {}) {
+  const token = await getKiwoomAccessToken();
+  if (!token) {
+    return { ...pending("collectKiwoomBasicFinancials", "Kiwoom basic financial collector is waiting for credentials."), rows: [] };
+  }
+
+  const endpoint = getKiwoomEndpoint("KIWOOM_BASIC_INFO_ENDPOINT", "/api/dostk/stkinfo");
+  const tickerLimit = resolveKiwoomTickerLimit(options.tickerLimit, "KIWOOM_BASIC_INFO_TICKER_LIMIT") ?? 300;
+  const allTickers = await getTradeDateTickers(tradeDate);
+  if (allTickers.length === 0) {
+    return { collector: "collectKiwoomBasicFinancials", status: "empty", detail: "No tickers available for Kiwoom basic financial collection.", source: getKiwoomBaseUrl(), row: null, rows: [] };
+  }
+
+  const offset = (Math.floor(Date.parse(`${tradeDate}T00:00:00Z`) / 86400000) * tickerLimit) % allTickers.length;
+  const tickers = Array.from({ length: Math.min(tickerLimit, allTickers.length) }, (_, index) => allTickers[(offset + index) % allTickers.length]);
+  const rows = [];
+  for (const ticker of tickers) {
+    const payload = await postKiwoomJson(endpoint, "ka10001", token, { stk_cd: ticker });
+    const mapped = mapKiwoomBasicFinancialPayload(payload, ticker, tradeDate);
+    if (mapped) rows.push(mapped);
+  }
+
+  return {
+    collector: "collectKiwoomBasicFinancials",
+    status: rows.length > 0 ? "completed" : "empty",
+    detail: `Kiwoom ka10001 basic financial rows fetched for ${tradeDate}: ${rows.length}/${tickers.length}; rotation_offset=${offset}.`,
+    source: getKiwoomBaseUrl(),
+    row: null,
+    rows,
   };
 }

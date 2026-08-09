@@ -67,8 +67,7 @@ export async function collectAlphaVantageChinaProxy(tradeDate) {
   }
 
   const symbols = getChinaProxySymbols();
-  const activeSymbol = symbols[0] ?? null;
-  if (!activeSymbol) {
+  if (symbols.length === 0) {
     return {
       collector: "collectAlphaVantageChinaProxy",
       status: "blocked",
@@ -78,12 +77,22 @@ export async function collectAlphaVantageChinaProxy(tradeDate) {
     };
   }
 
-  const series = await fetchDailySeries(activeSymbol, tradeDate);
+  const attemptedSymbols = [];
+  let series = null;
+
+  for (const symbol of symbols) {
+    attemptedSymbols.push(symbol);
+    series = await fetchDailySeries(symbol, tradeDate);
+    if (series) {
+      break;
+    }
+  }
+
   if (!series) {
     return {
       collector: "collectAlphaVantageChinaProxy",
       status: "empty",
-      detail: `Alpha Vantage china proxy returned no usable row for ${activeSymbol}.`,
+      detail: `Alpha Vantage china proxy returned no usable row. attempted=${attemptedSymbols.join(",")}`,
       source: getEnv("ALPHAVANTAGE_BASE_URL", "https://www.alphavantage.co"),
       row: null,
     };
@@ -92,7 +101,7 @@ export async function collectAlphaVantageChinaProxy(tradeDate) {
   return {
     collector: "collectAlphaVantageChinaProxy",
     status: "completed",
-    detail: `Alpha Vantage china proxy collected. symbol=${activeSymbol} current_date=${series.currentDate}${series.previousDate ? ` previous_date=${series.previousDate}` : ""}`,
+    detail: `Alpha Vantage china proxy collected. symbol=${series.symbol} current_date=${series.currentDate}${series.previousDate ? ` previous_date=${series.previousDate}` : ""} attempted=${attemptedSymbols.join(",")}`,
     source: getEnv("ALPHAVANTAGE_BASE_URL", "https://www.alphavantage.co"),
     row: {
       trade_date: tradeDate,

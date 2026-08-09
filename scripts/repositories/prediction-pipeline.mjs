@@ -73,6 +73,23 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists sector_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
+    alter table if exists sector_feature_daily add column if not exists china_industrial_production_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists china_retail_sales_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists bdi_return_5d numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists scfi_return_5d numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_fed_funds_rate numeric(18, 6);
+    alter table if exists sector_feature_daily add column if not exists us_fed_balance_sheet numeric(24, 6);
+    alter table if exists sector_feature_daily add column if not exists us_cpi_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_core_cpi_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_unemployment_rate numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
+    alter table if exists sector_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_unemployment_rate numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_manufacturing_bsi numeric(18, 6);
     alter table if exists sector_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists peer_tsm_return_1d numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists peer_asml_return_1d numeric(12, 6);
@@ -93,6 +110,23 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
+    alter table if exists stock_feature_daily add column if not exists china_industrial_production_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists china_retail_sales_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists bdi_return_5d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists scfi_return_5d numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_fed_funds_rate numeric(18, 6);
+    alter table if exists stock_feature_daily add column if not exists us_fed_balance_sheet numeric(24, 6);
+    alter table if exists stock_feature_daily add column if not exists us_cpi_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_core_cpi_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_unemployment_rate numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
+    alter table if exists stock_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_unemployment_rate numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_manufacturing_bsi numeric(18, 6);
     alter table if exists stock_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists peer_tsm_return_1d numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists peer_asml_return_1d numeric(12, 6);
@@ -255,6 +289,19 @@ export async function rebuildFeatureAndTargetTables(client) {
       us_2y_yield,
       us_10y_change_5d,
       us_term_spread_10y_2y,
+      us_fed_funds_rate,
+      us_fed_balance_sheet,
+      us_cpi_yoy,
+      us_core_cpi_yoy,
+      us_unemployment_rate,
+      us_consumer_sentiment,
+      us_industrial_production_yoy,
+      us_retail_sales_yoy,
+      kr_export_yoy,
+      kr_consumer_sentiment,
+      kr_leading_index_cycle,
+      kr_unemployment_rate,
+      kr_manufacturing_bsi,
       wti_return_5d,
         brent_return_5d,
         gold_return_5d,
@@ -266,6 +313,10 @@ export async function rebuildFeatureAndTargetTables(client) {
         china_cpi_yoy,
         china_ppi_yoy,
         china_usdcny_close,
+        china_industrial_production_yoy,
+        china_retail_sales_yoy,
+        bdi_return_5d,
+        scfi_return_5d,
         peer_nvda_return_1d,
         peer_tsm_return_1d,
         peer_asml_return_1d,
@@ -374,6 +425,19 @@ export async function rebuildFeatureAndTargetTables(client) {
       mf.us_2y_yield,
       mf.us_10y_change_5d,
       mf.us_term_spread_10y_2y,
+      mf.us_fed_funds_rate,
+      mf.us_fed_balance_sheet,
+      mf.us_cpi_yoy,
+      mf.us_core_cpi_yoy,
+      mf.us_unemployment_rate,
+      mf.us_consumer_sentiment,
+      mf.us_industrial_production_yoy,
+      mf.us_retail_sales_yoy,
+      mf.kr_export_yoy,
+      mf.kr_consumer_sentiment,
+      mf.kr_leading_index_cycle,
+      mf.kr_unemployment_rate,
+      mf.kr_manufacturing_bsi,
       mf.wti_return_5d,
         mf.brent_return_5d,
         mf.gold_return_5d,
@@ -385,6 +449,10 @@ export async function rebuildFeatureAndTargetTables(client) {
         mf.china_cpi_yoy,
         mf.china_ppi_yoy,
         mf.china_usdcny_close,
+        mf.china_industrial_production_yoy,
+        mf.china_retail_sales_yoy,
+        mf.bdi_return_5d,
+        mf.scfi_return_5d,
         mf.peer_nvda_return_1d,
         mf.peer_tsm_return_1d,
         mf.peer_asml_return_1d,
@@ -721,6 +789,19 @@ export async function rebuildFeatureAndTargetTables(client) {
       kr_3y_yield,
       us_10y_yield,
       us_2y_yield,
+      us_fed_funds_rate,
+      us_fed_balance_sheet,
+      us_cpi_yoy,
+      us_core_cpi_yoy,
+      us_unemployment_rate,
+      us_consumer_sentiment,
+      us_industrial_production_yoy,
+      us_retail_sales_yoy,
+      kr_export_yoy,
+      kr_consumer_sentiment,
+      kr_leading_index_cycle,
+      kr_unemployment_rate,
+      kr_manufacturing_bsi,
       wti_return_5d,
       brent_return_5d,
       gold_return_5d,
@@ -732,6 +813,10 @@ export async function rebuildFeatureAndTargetTables(client) {
       china_cpi_yoy,
       china_ppi_yoy,
       china_usdcny_close,
+      china_industrial_production_yoy,
+      china_retail_sales_yoy,
+      bdi_return_5d,
+      scfi_return_5d,
       peer_nvda_return_1d,
       peer_tsm_return_1d,
       peer_asml_return_1d,
@@ -1002,6 +1087,19 @@ export async function rebuildFeatureAndTargetTables(client) {
       sf.kr_3y_yield,
       sf.us_10y_yield,
       sf.us_2y_yield,
+      sf.us_fed_funds_rate,
+      sf.us_fed_balance_sheet,
+      sf.us_cpi_yoy,
+      sf.us_core_cpi_yoy,
+      sf.us_unemployment_rate,
+      sf.us_consumer_sentiment,
+      sf.us_industrial_production_yoy,
+      sf.us_retail_sales_yoy,
+      sf.kr_export_yoy,
+      sf.kr_consumer_sentiment,
+      sf.kr_leading_index_cycle,
+      sf.kr_unemployment_rate,
+      sf.kr_manufacturing_bsi,
       sf.wti_return_5d,
       sf.brent_return_5d,
       sf.gold_return_5d,
@@ -1013,6 +1111,10 @@ export async function rebuildFeatureAndTargetTables(client) {
       sf.china_cpi_yoy,
       sf.china_ppi_yoy,
       sf.china_usdcny_close,
+      sf.china_industrial_production_yoy,
+      sf.china_retail_sales_yoy,
+      sf.bdi_return_5d,
+      sf.scfi_return_5d,
       sf.peer_nvda_return_1d,
       sf.peer_tsm_return_1d,
       sf.peer_asml_return_1d,
@@ -1389,6 +1491,10 @@ export async function getTrainingDataset(client, modelType) {
         f.china_cpi_yoy,
         f.china_ppi_yoy,
         f.china_usdcny_close,
+        f.china_industrial_production_yoy,
+        f.china_retail_sales_yoy,
+        f.bdi_return_5d,
+        f.scfi_return_5d,
         f.gold_return_5d_x_defensive,
         f.copper_return_5d_x_industrial,
         f.china_proxy_return_5d_x_china_sensitive,
@@ -1496,6 +1602,10 @@ export async function getTrainingDataset(client, modelType) {
       f.china_cpi_yoy,
       f.china_ppi_yoy,
       f.china_usdcny_close,
+      f.china_industrial_production_yoy,
+      f.china_retail_sales_yoy,
+      f.bdi_return_5d,
+      f.scfi_return_5d,
       f.peer_nvda_return_1d,
       f.peer_tsm_return_1d,
       f.peer_asml_return_1d,

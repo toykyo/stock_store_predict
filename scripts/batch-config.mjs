@@ -15,6 +15,11 @@
     output: "stock_master metadata and stock_industry_classification upsert payload",
   },
   {
+    name: "load_kiwoom_basic_financials",
+    description: "Collect rotating current financial and valuation snapshots from Kiwoom REST API ka10001.",
+    output: "stock_kiwoom_basic_financial_daily upsert payload",
+  },
+  {
     name: "load_market_daily_factors",
     description: "Collect market-level factors from KRX index APIs, ECOS, FRED, China macro sources, Alpha Vantage, Yahoo Finance proxies, and semiconductor external driver feeds.",
     output: "market_daily_factors upsert payload",
@@ -104,6 +109,7 @@
 export const SOURCE_MAP = {
   stock_master: ["유가증권종목기본정보", "코스닥종목기본정보"],
   stock_industry_classification: ["Kiwoom REST ka10100 upName"],
+  stock_kiwoom_basic_financial_daily: ["Kiwoom REST ka10001"],
   market_daily_factors: ["KOSPI시리즈일별시세정보", "KOSDAQ시리즈일별시세정보", "ECOS", "FRED", "China macro sources", "Alpha Vantage", "Yahoo Finance", "Semiconductor external feeds", "Fed/BLS/BOK calendars"],
   semiconductor_external_factor_daily: ["CSV or JSON/API source for semiconductor external drivers"],
   stock_daily_snapshot: ["유가증권일별매매정보", "코스닥일별매매정보"],

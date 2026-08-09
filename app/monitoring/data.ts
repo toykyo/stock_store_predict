@@ -4,6 +4,7 @@ import type {
   CredentialReminderStatus,
   CurrentSectorStockRow,
   EvaluationBackfillStatus,
+  MacroTrendDetail,
   MonitoringOverview,
   PredictedSectorStockRow,
   PredictionHistoryDetail,
@@ -51,6 +52,41 @@ function toNumber(value: unknown) {
 
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function toFlag(value: unknown) {
+  return Number(value ?? 0) === 1;
+}
+
+function buildTopStockBadges(row: Record<string, unknown>) {
+  const badges: string[] = [];
+
+  if (row.kiwoom_up_name) {
+    badges.push(String(row.kiwoom_up_name));
+  }
+
+  const traitBadgePairs: Array<[string, boolean]> = [
+    ["SEMICON", toFlag(row.trait_semiconductor_flag)],
+    ["CHINA", toFlag(row.trait_china_sensitive_flag)],
+    ["INDUSTRIAL", toFlag(row.trait_industrial_flag)],
+    ["CHEMICAL", toFlag(row.trait_chemical_material_flag)],
+    ["FINANCE", toFlag(row.trait_financial_flag)],
+    ["BIOTECH", toFlag(row.trait_biotech_flag)],
+    ["AUTO", toFlag(row.trait_auto_transport_flag)],
+    ["CONTENT", toFlag(row.trait_content_platform_flag)],
+    ["DEFENSIVE", toFlag(row.trait_defensive_flag)],
+    ["AI THEME", toFlag(row.trait_theme_ai_flag)],
+    ["2ND BATTERY", toFlag(row.trait_theme_secondary_battery_flag)],
+    ["DEFENSE THEME", toFlag(row.trait_theme_defense_flag)],
+  ];
+
+  for (const [label, enabled] of traitBadgePairs) {
+    if (enabled) {
+      badges.push(label);
+    }
+  }
+
+  return badges.slice(0, 5);
 }
 
 function daysBetweenInclusive(from: string | null, to: string | null) {
@@ -480,6 +516,72 @@ export async function getSemiconductorExternalStatus(): Promise<SemiconductorExt
   }
 }
 
+export async function getMacroTrendDetail(): Promise<MacroTrendDetail> {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required for macro trend detail.");
+  }
+
+  const client = await getPool().connect();
+
+  try {
+    const result = await client.query(
+      `
+        select
+          m.trade_date,
+          m.kospi_close,
+          m.kosdaq_close,
+          f.usdkrw_close,
+          f.usdkrw_return_1d,
+          f.usdkrw_return_5d,
+          f.wti_close,
+          f.wti_return_5d,
+          f.brent_close,
+          f.brent_return_5d
+        from macro_feature_daily f
+        join market_daily_factors m
+          on m.trade_date = f.trade_date
+        where f.usdkrw_close is not null
+           or f.wti_close is not null
+           or f.brent_close is not null
+        order by m.trade_date asc
+      `,
+    );
+
+    const history = result.rows
+      .map((row) => ({
+        tradeDate: toDateText(row.trade_date),
+        kospiClose: toNumber(row.kospi_close),
+        kosdaqClose: toNumber(row.kosdaq_close),
+        usdkrwClose: toNumber(row.usdkrw_close),
+        usdkrwReturn1d: toNumber(row.usdkrw_return_1d),
+        usdkrwReturn5d: toNumber(row.usdkrw_return_5d),
+        wtiClose: toNumber(row.wti_close),
+        wtiReturn5d: toNumber(row.wti_return_5d),
+        brentClose: toNumber(row.brent_close),
+        brentReturn5d: toNumber(row.brent_return_5d),
+      }))
+      .filter((row): row is NonNullable<typeof row> & { tradeDate: string } => Boolean(row.tradeDate));
+
+    const latest = history.at(-1) ?? null;
+
+    return {
+      latestTradeDate: latest?.tradeDate ?? null,
+      latestKospiClose: latest?.kospiClose ?? null,
+      latestKosdaqClose: latest?.kosdaqClose ?? null,
+      latestUsdkrwClose: latest?.usdkrwClose ?? null,
+      latestUsdkrwReturn1d: latest?.usdkrwReturn1d ?? null,
+      latestUsdkrwReturn5d: latest?.usdkrwReturn5d ?? null,
+      latestWtiClose: latest?.wtiClose ?? null,
+      latestWtiReturn5d: latest?.wtiReturn5d ?? null,
+      latestBrentClose: latest?.brentClose ?? null,
+      latestBrentReturn5d: latest?.brentReturn5d ?? null,
+      history,
+    };
+  } finally {
+    client.release();
+  }
+}
+
 export async function getMonitoringOverview(requestedSectorCode: string | null = null): Promise<MonitoringOverview> {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is required for monitoring.");
@@ -569,6 +671,9 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
           copper_return_5d,
           china_proxy_return_1d,
           china_proxy_return_5d,
+          scfi_close,
+          scfi_return_5d,
+          scfi_observed_date,
           sox_return_1d,
           vix_close,
           vix_return_1d
@@ -784,6 +889,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
             p.prediction_date,
             p.ticker,
             m.name_kr,
+            m.kiwoom_up_name,
             p.sector_name,
             p.probability,
             p.rank,
@@ -795,10 +901,25 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
             p.financial_judgement,
             p.financial_risk_score,
             coalesce(p.financial_reason_summary, ${STOCK_FINANCIAL_REASON_FALLBACK_SQL}) as financial_reason_summary,
+            f.trait_semiconductor_flag,
+            f.trait_china_sensitive_flag,
+            f.trait_industrial_flag,
+            f.trait_chemical_material_flag,
+            f.trait_financial_flag,
+            f.trait_biotech_flag,
+            f.trait_auto_transport_flag,
+            f.trait_content_platform_flag,
+            f.trait_defensive_flag,
+            f.trait_theme_ai_flag,
+            f.trait_theme_secondary_battery_flag,
+            f.trait_theme_defense_flag,
             prev.rank as previous_rank
           from stock_prediction_daily p
           join latest l on l.prediction_date = p.prediction_date
           join stock_master m on m.ticker = p.ticker
+          left join stock_feature_daily f
+            on f.trade_date = p.prediction_date
+           and f.ticker = p.ticker
           left join stock_financial_asof_daily fa
             on fa.trade_date = p.prediction_date
            and fa.ticker = p.ticker
@@ -935,6 +1056,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
       ticker: String(row.ticker),
       name: String(row.name_kr),
       sectorName: row.sector_name ? String(row.sector_name) : null,
+      industryName: row.kiwoom_up_name ? String(row.kiwoom_up_name) : null,
       probability: Number(row.probability),
       rank: Number(row.rank),
       strategyType: row.strategy_type ? String(row.strategy_type) : null,
@@ -946,6 +1068,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
       financialJudgement: row.financial_judgement ? String(row.financial_judgement) : null,
       financialRiskScore: toNumber(row.financial_risk_score),
       financialReasonSummary: row.financial_reason_summary ? String(row.financial_reason_summary) : null,
+      badges: buildTopStockBadges(row),
     }));
 
     const trendStocks = allTopStocks
@@ -967,6 +1090,8 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
     };
     const macroSummaryRow = macroSummaryResult.rows[0] ?? {};
     const macroLatestRow = macroLatestResult.rows[0] ?? {};
+    const macroLatestTradeDate = toDateText(macroLatestRow.trade_date);
+    const scfiObservedDate = toDateText(macroLatestRow.scfi_observed_date);
 
     return {
       dataStatus: {
@@ -1012,7 +1137,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         appliedAt: new Date(String(row.applied_at)).toISOString(),
       })),
       macroStatus: {
-        latestTradeDate: toDateText(macroLatestRow.trade_date),
+        latestTradeDate: macroLatestTradeDate,
         indicatorRows: Number(macroSummaryRow.indicator_rows ?? 0),
         distinctIndicators: Number(macroSummaryRow.distinct_indicators ?? 0),
         eventRows: Number(macroSummaryRow.event_rows ?? 0),
@@ -1027,6 +1152,15 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         copperReturn5d: toNumber(macroLatestRow.copper_return_5d),
         chinaProxyReturn1d: toNumber(macroLatestRow.china_proxy_return_1d),
         chinaProxyReturn5d: toNumber(macroLatestRow.china_proxy_return_5d),
+        scfiClose: toNumber(macroLatestRow.scfi_close),
+        scfiReturn5d: toNumber(macroLatestRow.scfi_return_5d),
+        scfiObservedDate,
+        scfiLagDays:
+          macroLatestTradeDate && scfiObservedDate
+            ? daysBetweenInclusive(scfiObservedDate, macroLatestTradeDate) === null
+              ? null
+              : Number(daysBetweenInclusive(scfiObservedDate, macroLatestTradeDate)) - 1
+            : null,
         soxReturn1d: toNumber(macroLatestRow.sox_return_1d),
         vixClose: toNumber(macroLatestRow.vix_close),
         vixReturn1d: toNumber(macroLatestRow.vix_return_1d),

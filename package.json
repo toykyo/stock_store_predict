@@ -14,6 +14,7 @@
     "batch:run": "node --env-file=.env scripts/run-krx-batch.mjs",
     "batch:backfill": "node --env-file=.env scripts/run-krx-batch.mjs --mode backfill",
     "macro:refresh": "node --env-file=.env scripts/refresh-macro-data.mjs",
+    "macro:backfill:kr-common-scfi": "node --env-file=.env scripts/backfill-kr-common-scfi.mjs",
     "semiconductor:refresh": "node --env-file=.env scripts/refresh-semiconductor-external-data.mjs",
     "semiconductor:memory:upsert": "node --env-file=.env scripts/upsert-semiconductor-memory-db.mjs",
     "derived:refresh": "node --env-file=.env scripts/refresh-derived-data.mjs",

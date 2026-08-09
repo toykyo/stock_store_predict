@@ -4,7 +4,31 @@ import { predictProbability, trainLogisticRegression } from "./lib/logistic-regr
 import { getTrainingDataset, saveModelRegistry, saveTrainingRun } from "./repositories/prediction-pipeline.mjs";
 
 const STOCK_PREDICTION_TOP_SECTOR_COUNT = 5;
+// New automated sources stay out of production training until their historical backfill is complete.
 const DEFAULT_STOCK_EXCLUDED_GROUPS = ["us_equity_vol"];
+const BACKFILL_PENDING_FEATURES = [
+  "us_fed_funds_rate",
+  "us_fed_balance_sheet",
+  "us_cpi_yoy",
+  "us_core_cpi_yoy",
+  "us_unemployment_rate",
+  "us_consumer_sentiment",
+  "us_industrial_production_yoy",
+  "us_retail_sales_yoy",
+  "gold_return_5d",
+  "copper_return_5d",
+  "china_proxy_return_1d",
+  "china_proxy_return_5d",
+  "china_pmi_manufacturing",
+  "china_pmi_non_manufacturing",
+  "china_cpi_yoy",
+  "china_ppi_yoy",
+  "china_industrial_production_yoy",
+  "china_retail_sales_yoy",
+  "gold_return_5d_x_defensive",
+  "copper_return_5d_x_industrial",
+  "china_proxy_return_5d_x_china_sensitive",
+];
 
 const FEATURE_SETS = {
   sector: [
@@ -28,6 +52,19 @@ const FEATURE_SETS = {
     "us_2y_yield",
     "us_10y_change_5d",
     "us_term_spread_10y_2y",
+    "us_fed_funds_rate",
+    "us_fed_balance_sheet",
+    "us_cpi_yoy",
+    "us_core_cpi_yoy",
+    "us_unemployment_rate",
+    "us_consumer_sentiment",
+    "us_industrial_production_yoy",
+    "us_retail_sales_yoy",
+    "kr_export_yoy",
+    "kr_consumer_sentiment",
+    "kr_leading_index_cycle",
+    "kr_unemployment_rate",
+    "kr_manufacturing_bsi",
     "wti_return_5d",
     "brent_return_5d",
     "gold_return_5d",
@@ -39,6 +76,10 @@ const FEATURE_SETS = {
     "china_cpi_yoy",
     "china_ppi_yoy",
     "china_usdcny_close",
+    "china_industrial_production_yoy",
+    "china_retail_sales_yoy",
+    "bdi_return_5d",
+    "scfi_return_5d",
     "nasdaq_return_1d",
     "sox_return_1d",
     "sp500_return_1d",
@@ -124,6 +165,19 @@ const FEATURE_SETS = {
     "kr_3y_yield",
     "us_10y_yield",
     "us_2y_yield",
+    "us_fed_funds_rate",
+    "us_fed_balance_sheet",
+    "us_cpi_yoy",
+    "us_core_cpi_yoy",
+    "us_unemployment_rate",
+    "us_consumer_sentiment",
+    "us_industrial_production_yoy",
+    "us_retail_sales_yoy",
+    "kr_export_yoy",
+    "kr_consumer_sentiment",
+    "kr_leading_index_cycle",
+    "kr_unemployment_rate",
+    "kr_manufacturing_bsi",
     "wti_return_5d",
     "brent_return_5d",
     "gold_return_5d",
@@ -135,6 +189,10 @@ const FEATURE_SETS = {
     "china_cpi_yoy",
     "china_ppi_yoy",
     "china_usdcny_close",
+    "china_industrial_production_yoy",
+    "china_retail_sales_yoy",
+    "bdi_return_5d",
+    "scfi_return_5d",
     "gold_return_5d_x_defensive",
     "copper_return_5d_x_industrial",
     "china_proxy_return_5d_x_china_sensitive",
@@ -194,6 +252,7 @@ const FEATURE_SETS = {
 };
 
 const STOCK_FEATURE_GROUPS = {
+  backfill_pending: BACKFILL_PENDING_FEATURES,
   investor_ratios: [
     "investor_net_buy_foreign_ratio_1d",
     "investor_net_buy_foreign_ratio_5d",
@@ -310,9 +369,15 @@ function parseFeatureGroupOverrides(name) {
   )];
 }
 
+function isBackfillFeatureGroupEnabled() {
+  return String(getEnv("MODEL_ENABLE_BACKFILLED_FEATURES", "false")).toLowerCase() === "true";
+}
+
 function getStockFeatureCandidates() {
+  const backfillPendingGroups = isBackfillFeatureGroupEnabled() ? [] : ["backfill_pending"];
   const excludedGroups = [...new Set([
     ...DEFAULT_STOCK_EXCLUDED_GROUPS,
+    ...backfillPendingGroups,
     ...parseFeatureGroupOverrides("STOCK_FEATURE_EXCLUDE_GROUPS"),
   ])];
 
@@ -405,9 +470,18 @@ function filterStockRowsBySelectedSectors(rows, selectedSectorKeySet) {
 
 async function trainOneModel(client, modelType, sourceRows, metadataOverrides = {}) {
   const rows = sourceRows;
+  const sectorBackfillExcluded = !isBackfillFeatureGroupEnabled();
   const stockFeatureConfig = modelType === "stock"
     ? getStockFeatureCandidates()
-    : { candidates: FEATURE_SETS[modelType], excludedGroups: [], excludedFeatures: [] };
+    : {
+      candidates: sectorBackfillExcluded
+        ? FEATURE_SETS[modelType].filter((name) => !BACKFILL_PENDING_FEATURES.includes(name))
+        : FEATURE_SETS[modelType],
+      excludedGroups: sectorBackfillExcluded ? ["backfill_pending"] : [],
+      excludedFeatures: sectorBackfillExcluded
+        ? BACKFILL_PENDING_FEATURES.filter((name) => FEATURE_SETS[modelType].includes(name))
+        : [],
+    };
   const featureSelection = chooseFeatureNames(rows, stockFeatureConfig.candidates, {
     shouldForceInclude: (name) => modelType === "sector" && name.includes("_x_"),
   });

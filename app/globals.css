@@ -569,6 +569,28 @@ a {
   text-decoration: underline;
 }
 
+.stock-badge-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.stock-badge-chip {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(29, 84, 68, 0.18);
+  background: rgba(29, 84, 68, 0.08);
+  color: #20473b !important;
+  font-size: 10px !important;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  margin-top: 0 !important;
+}
+
 .detail-actions {
   display: flex;
   gap: 12px;

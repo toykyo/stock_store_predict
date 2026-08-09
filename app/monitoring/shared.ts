@@ -50,6 +50,7 @@ export type TopStockPrediction = {
   ticker: string;
   name: string;
   sectorName: string | null;
+  industryName: string | null;
   probability: number;
   rank: number;
   strategyType: string | null;
@@ -61,6 +62,7 @@ export type TopStockPrediction = {
   financialJudgement: string | null;
   financialRiskScore: number | null;
   financialReasonSummary: string | null;
+  badges: string[];
 };
 
 export type CurrentSectorStockRow = {
@@ -192,9 +194,40 @@ export type MacroStatus = {
   copperReturn5d: number | null;
   chinaProxyReturn1d: number | null;
   chinaProxyReturn5d: number | null;
+  scfiClose: number | null;
+  scfiReturn5d: number | null;
+  scfiObservedDate: string | null;
+  scfiLagDays: number | null;
   soxReturn1d: number | null;
   vixClose: number | null;
   vixReturn1d: number | null;
+};
+
+export type MacroTrendPoint = {
+  tradeDate: string;
+  kospiClose: number | null;
+  kosdaqClose: number | null;
+  usdkrwClose: number | null;
+  usdkrwReturn1d: number | null;
+  usdkrwReturn5d: number | null;
+  wtiClose: number | null;
+  wtiReturn5d: number | null;
+  brentClose: number | null;
+  brentReturn5d: number | null;
+};
+
+export type MacroTrendDetail = {
+  latestTradeDate: string | null;
+  latestKospiClose: number | null;
+  latestKosdaqClose: number | null;
+  latestUsdkrwClose: number | null;
+  latestUsdkrwReturn1d: number | null;
+  latestUsdkrwReturn5d: number | null;
+  latestWtiClose: number | null;
+  latestWtiReturn5d: number | null;
+  latestBrentClose: number | null;
+  latestBrentReturn5d: number | null;
+  history: MacroTrendPoint[];
 };
 
 export type SemiconductorExternalFactorStatusRow = {

@@ -9,6 +9,7 @@ import {
 import { collectAlphaVantageChinaProxy } from "./collectors/alpha-vantage.mjs";
 import { collectChinaMacroFactors } from "./collectors/china-macro.mjs";
 import { collectEcosFactors } from "./collectors/ecos.mjs";
+import { collectBdiFactors, collectScfiFactors } from "./collectors/freight.mjs";
 import { collectFredFactors } from "./collectors/fred.mjs";
 import {
   collectYahooCopperFactors,
@@ -22,6 +23,7 @@ import {
 } from "./collectors/semiconductor-external.mjs";
 import {
   collectKiwoomForeignOwnership,
+  collectKiwoomBasicFinancials,
   collectKiwoomInvestorFlowRanks,
   collectKiwoomProgramTrading,
   collectKiwoomShortSale,
@@ -52,6 +54,7 @@ import {
 } from "./repositories/dart-financial.mjs";
 import {
   upsertStockForeignOwnershipRows,
+  upsertStockKiwoomBasicFinancialRows,
   upsertStockInvestorFlowRankRows,
   upsertStockProgramTradingRows,
   upsertStockShortSaleRows,
@@ -990,7 +993,6 @@ async function executeStep(stepName, tradeDate, mode) {
           notes: `Skipped Kiwoom stock info refresh. ${refreshDecision.reason}`,
         };
       }
-
       const result = await collectKiwoomStockInfo(tradeDate, {
         tickerLimit: kiwoomOptions.stockInfoTickerLimit,
       });
@@ -1003,6 +1005,14 @@ async function executeStep(stepName, tradeDate, mode) {
           notes: `${result.detail} | ${refreshDecision.reason} | ${persisted ? "stock_master metadata and stock_industry_classification upserted." : "DB upsert skipped."}`,
         };
       }
+    case "load_kiwoom_basic_financials": {
+      const result = await collectKiwoomBasicFinancials(tradeDate);
+      await withClient((client) => upsertStockKiwoomBasicFinancialRows(client, result.rows));
+      return {
+        status: result.status,
+        notes: `${result.detail} | stock_kiwoom_basic_financial_daily upserted.`,
+      };
+    }
     case "load_market_daily_factors": {
       const results = await Promise.allSettled([
         collectMarketFactors(tradeDate),
@@ -1010,6 +1020,8 @@ async function executeStep(stepName, tradeDate, mode) {
         collectFredFactors(tradeDate),
         collectAlphaVantageChinaProxy(tradeDate),
         collectChinaMacroFactors(tradeDate),
+        collectBdiFactors(tradeDate),
+        collectScfiFactors(tradeDate),
         collectYahooGoldFactors(tradeDate),
         collectYahooCopperFactors(tradeDate),
         collectYahooSemiconductorPeerFactors(tradeDate),
@@ -1022,12 +1034,14 @@ async function executeStep(stepName, tradeDate, mode) {
       const fred = settledCollectorResult(results[2], "collectFredFactors");
       const alphaVantage = settledCollectorResult(results[3], "collectAlphaVantageChinaProxy");
       const chinaMacro = settledCollectorResult(results[4], "collectChinaMacroFactors");
-      const yahooGold = settledCollectorResult(results[5], "collectYahooGoldFactors");
-      const yahooCopper = settledCollectorResult(results[6], "collectYahooCopperFactors");
-      const yahooSemiconductorPeers = settledCollectorResult(results[7], "collectYahooSemiconductorPeerFactors");
-      const semiconductorAiCapex = settledCollectorResult(results[8], "collectSemiconductorAiCapexFactors");
-      const semiconductorFoundryProxy = settledCollectorResult(results[9], "collectSemiconductorFoundryProxyFactors");
-      const semiconductorMemory = settledCollectorResult(results[10], "collectSemiconductorMemoryFactors");
+      const bdi = settledCollectorResult(results[5], "collectBdiFactors");
+      const scfi = settledCollectorResult(results[6], "collectScfiFactors");
+      const yahooGold = settledCollectorResult(results[7], "collectYahooGoldFactors");
+      const yahooCopper = settledCollectorResult(results[8], "collectYahooCopperFactors");
+      const yahooSemiconductorPeers = settledCollectorResult(results[9], "collectYahooSemiconductorPeerFactors");
+      const semiconductorAiCapex = settledCollectorResult(results[10], "collectSemiconductorAiCapexFactors");
+      const semiconductorFoundryProxy = settledCollectorResult(results[11], "collectSemiconductorFoundryProxyFactors");
+      const semiconductorMemory = settledCollectorResult(results[12], "collectSemiconductorMemoryFactors");
       const semiconductorExternalRows = [
         ...(semiconductorAiCapex.rows ?? []),
         ...(semiconductorFoundryProxy.rows ?? []),
@@ -1042,6 +1056,8 @@ async function executeStep(stepName, tradeDate, mode) {
         fred.row,
         alphaVantage.row,
         chinaMacro.row,
+        bdi.row,
+        scfi.row,
         yahooGold.row,
         yahooCopper.row,
         yahooSemiconductorPeers.row,
@@ -1056,6 +1072,8 @@ async function executeStep(stepName, tradeDate, mode) {
         fred.status,
         alphaVantage.status,
         chinaMacro.status,
+        bdi.status,
+        scfi.status,
         yahooGold.status,
         yahooCopper.status,
         yahooSemiconductorPeers.status,
@@ -1065,7 +1083,9 @@ async function executeStep(stepName, tradeDate, mode) {
       ];
       const status = statuses.includes("completed")
         ? krx.status === "completed"
-          ? "completed"
+          ? statuses.includes("warning")
+            ? "warning"
+            : "completed"
           : "empty"
         : statuses.includes("failed")
           ? "failed"
@@ -1080,6 +1100,8 @@ async function executeStep(stepName, tradeDate, mode) {
           fred.detail,
           alphaVantage.detail,
           chinaMacro.detail,
+          bdi.detail,
+          scfi.detail,
           yahooGold.detail,
           yahooCopper.detail,
           yahooSemiconductorPeers.detail,

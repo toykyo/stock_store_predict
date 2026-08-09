@@ -1242,6 +1242,17 @@ async function buildFallbackRows(prefix, baseDetail) {
   }
 
   if (prefix === "SEMICONDUCTOR_FOUNDRY_PROXY" && fallbackMode === "embedded_tsmc_bootstrap") {
+    if (String(getEnv("SEMICONDUCTOR_ALLOW_EMBEDDED_FALLBACK", "false")).toLowerCase() !== "true") {
+      return {
+        rows: [],
+        source: "embedded://tsmc-monthly-revenue-bootstrap",
+        sourceMode: fallbackMode,
+        state: "planned",
+        detail: `${baseDetail} Embedded TSMC bootstrap is disabled and cannot be used as a model input.`,
+        fallbackUsed: false,
+      };
+    }
+
     return {
       rows: normalizeExternalRows(loadEmbeddedTsmcBootstrapRows()),
       source: "embedded://tsmc-monthly-revenue-bootstrap",

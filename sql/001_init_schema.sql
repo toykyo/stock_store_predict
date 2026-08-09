@@ -97,6 +97,14 @@ alter table market_daily_factors add column if not exists china_pmi_non_manufact
 alter table market_daily_factors add column if not exists china_cpi_yoy numeric(12, 6);
 alter table market_daily_factors add column if not exists china_ppi_yoy numeric(12, 6);
 alter table market_daily_factors add column if not exists china_usdcny_close numeric(18, 6);
+alter table market_daily_factors add column if not exists china_industrial_production_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists china_retail_sales_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists bdi_close numeric(18, 6);
+alter table market_daily_factors add column if not exists bdi_return_1d numeric(12, 6);
+alter table market_daily_factors add column if not exists bdi_observed_date date;
+alter table market_daily_factors add column if not exists scfi_close numeric(18, 6);
+alter table market_daily_factors add column if not exists scfi_return_1d numeric(12, 6);
+alter table market_daily_factors add column if not exists scfi_observed_date date;
 alter table market_daily_factors add column if not exists peer_nvda_close numeric(18, 6);
 alter table market_daily_factors add column if not exists peer_nvda_return_1d numeric(12, 6);
 alter table market_daily_factors add column if not exists peer_tsm_close numeric(18, 6);
@@ -114,6 +122,19 @@ alter table market_daily_factors add column if not exists semiconductor_tsmc_rev
 alter table market_daily_factors add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
 alter table market_daily_factors add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
 alter table market_daily_factors add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
+alter table market_daily_factors add column if not exists us_fed_funds_rate numeric(18, 6);
+alter table market_daily_factors add column if not exists us_fed_balance_sheet numeric(24, 6);
+alter table market_daily_factors add column if not exists us_cpi_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists us_core_cpi_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists us_unemployment_rate numeric(12, 6);
+alter table market_daily_factors add column if not exists us_consumer_sentiment numeric(18, 6);
+alter table market_daily_factors add column if not exists us_industrial_production_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists us_retail_sales_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_export_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_consumer_sentiment numeric(18, 6);
+alter table market_daily_factors add column if not exists kr_leading_index_cycle numeric(18, 6);
+alter table market_daily_factors add column if not exists kr_unemployment_rate numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_manufacturing_bsi numeric(18, 6);
 
 create table if not exists macro_indicator_daily (
     trade_date date not null,
@@ -192,6 +213,27 @@ create table if not exists macro_feature_daily (
     china_cpi_yoy numeric(12, 6),
     china_ppi_yoy numeric(12, 6),
     china_usdcny_close numeric(18, 6),
+    china_industrial_production_yoy numeric(12, 6),
+    china_retail_sales_yoy numeric(12, 6),
+    bdi_close numeric(18, 6),
+    bdi_return_5d numeric(12, 6),
+    bdi_observed_date date,
+    scfi_close numeric(18, 6),
+    scfi_return_5d numeric(12, 6),
+    scfi_observed_date date,
+    us_fed_funds_rate numeric(18, 6),
+    us_fed_balance_sheet numeric(24, 6),
+    us_cpi_yoy numeric(12, 6),
+    us_core_cpi_yoy numeric(12, 6),
+    us_unemployment_rate numeric(12, 6),
+    us_consumer_sentiment numeric(18, 6),
+    us_industrial_production_yoy numeric(12, 6),
+    us_retail_sales_yoy numeric(12, 6),
+    kr_export_yoy numeric(12, 6),
+    kr_consumer_sentiment numeric(18, 6),
+    kr_leading_index_cycle numeric(18, 6),
+    kr_unemployment_rate numeric(12, 6),
+    kr_manufacturing_bsi numeric(18, 6),
     sp500_return_1d numeric(12, 6),
     nasdaq_return_1d numeric(12, 6),
     sox_return_1d numeric(12, 6),
@@ -225,6 +267,14 @@ alter table macro_feature_daily add column if not exists china_pmi_non_manufactu
 alter table macro_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
 alter table macro_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
 alter table macro_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
+alter table macro_feature_daily add column if not exists china_industrial_production_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists china_retail_sales_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists bdi_close numeric(18, 6);
+alter table macro_feature_daily add column if not exists bdi_return_5d numeric(12, 6);
+alter table macro_feature_daily add column if not exists bdi_observed_date date;
+alter table macro_feature_daily add column if not exists scfi_close numeric(18, 6);
+alter table macro_feature_daily add column if not exists scfi_return_5d numeric(12, 6);
+alter table macro_feature_daily add column if not exists scfi_observed_date date;
 alter table macro_feature_daily add column if not exists peer_nvda_close numeric(18, 6);
 alter table macro_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
 alter table macro_feature_daily add column if not exists peer_tsm_close numeric(18, 6);
@@ -242,6 +292,19 @@ alter table macro_feature_daily add column if not exists semiconductor_tsmc_reve
 alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_mom numeric(12, 6);
 alter table macro_feature_daily add column if not exists semiconductor_tsmc_revenue_yoy numeric(12, 6);
 alter table macro_feature_daily add column if not exists semiconductor_foundry_cycle_score numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_fed_funds_rate numeric(18, 6);
+alter table macro_feature_daily add column if not exists us_fed_balance_sheet numeric(24, 6);
+alter table macro_feature_daily add column if not exists us_cpi_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_core_cpi_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_unemployment_rate numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
+alter table macro_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
+alter table macro_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
+alter table macro_feature_daily add column if not exists kr_unemployment_rate numeric(12, 6);
+alter table macro_feature_daily add column if not exists kr_manufacturing_bsi numeric(18, 6);
 
 create table if not exists stock_daily_snapshot (
     trade_date date not null,
@@ -699,6 +762,14 @@ create table if not exists sector_feature_daily (
     us_10y_change_5d numeric(12, 6),
     us_term_spread_10y_2y numeric(12, 6),
     kr_term_spread_10y_3y numeric(12, 6),
+    us_fed_funds_rate numeric(18, 6),
+    us_fed_balance_sheet numeric(24, 6),
+    us_cpi_yoy numeric(12, 6),
+    us_core_cpi_yoy numeric(12, 6),
+    us_unemployment_rate numeric(12, 6),
+    us_consumer_sentiment numeric(18, 6),
+    us_industrial_production_yoy numeric(12, 6),
+    us_retail_sales_yoy numeric(12, 6),
     wti_return_5d numeric(12, 6),
     brent_return_5d numeric(12, 6),
     nasdaq_return_1d numeric(12, 6),
@@ -780,6 +851,14 @@ alter table sector_feature_daily add column if not exists kr_3y_yield numeric(12
 alter table sector_feature_daily add column if not exists us_2y_yield numeric(12, 6);
 alter table sector_feature_daily add column if not exists us_term_spread_10y_2y numeric(12, 6);
 alter table sector_feature_daily add column if not exists kr_term_spread_10y_3y numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_fed_funds_rate numeric(18, 6);
+alter table sector_feature_daily add column if not exists us_fed_balance_sheet numeric(24, 6);
+alter table sector_feature_daily add column if not exists us_cpi_yoy numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_core_cpi_yoy numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_unemployment_rate numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
+alter table sector_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
 alter table sector_feature_daily add column if not exists brent_return_5d numeric(12, 6);
 alter table sector_feature_daily add column if not exists nasdaq_return_1d numeric(12, 6);
 alter table sector_feature_daily add column if not exists sox_return_1d numeric(12, 6);
@@ -789,6 +868,10 @@ alter table sector_feature_daily add column if not exists gold_return_5d numeric
 alter table sector_feature_daily add column if not exists copper_return_5d numeric(12, 6);
 alter table sector_feature_daily add column if not exists china_proxy_return_1d numeric(12, 6);
 alter table sector_feature_daily add column if not exists china_proxy_return_5d numeric(12, 6);
+alter table sector_feature_daily add column if not exists china_industrial_production_yoy numeric(12, 6);
+alter table sector_feature_daily add column if not exists china_retail_sales_yoy numeric(12, 6);
+alter table sector_feature_daily add column if not exists bdi_return_5d numeric(12, 6);
+alter table sector_feature_daily add column if not exists scfi_return_5d numeric(12, 6);
 alter table sector_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
 alter table sector_feature_daily add column if not exists peer_tsm_return_1d numeric(12, 6);
 alter table sector_feature_daily add column if not exists peer_asml_return_1d numeric(12, 6);
@@ -889,6 +972,14 @@ create table if not exists stock_feature_daily (
     kr_3y_yield numeric(12, 6),
     us_2y_yield numeric(12, 6),
     us_10y_yield numeric(12, 6),
+    us_fed_funds_rate numeric(18, 6),
+    us_fed_balance_sheet numeric(24, 6),
+    us_cpi_yoy numeric(12, 6),
+    us_core_cpi_yoy numeric(12, 6),
+    us_unemployment_rate numeric(12, 6),
+    us_consumer_sentiment numeric(18, 6),
+    us_industrial_production_yoy numeric(12, 6),
+    us_retail_sales_yoy numeric(12, 6),
     wti_return_5d numeric(12, 6),
     brent_return_5d numeric(12, 6),
     nasdaq_return_1d numeric(12, 6),
@@ -939,6 +1030,14 @@ alter table stock_feature_daily add column if not exists matched_by_override sma
 alter table stock_feature_daily add column if not exists dxy_close numeric(18, 6);
 alter table stock_feature_daily add column if not exists kr_3y_yield numeric(12, 6);
 alter table stock_feature_daily add column if not exists us_2y_yield numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_fed_funds_rate numeric(18, 6);
+alter table stock_feature_daily add column if not exists us_fed_balance_sheet numeric(24, 6);
+alter table stock_feature_daily add column if not exists us_cpi_yoy numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_core_cpi_yoy numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_unemployment_rate numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
+alter table stock_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
 alter table stock_feature_daily add column if not exists brent_return_5d numeric(12, 6);
 alter table stock_feature_daily add column if not exists nasdaq_return_1d numeric(12, 6);
 alter table stock_feature_daily add column if not exists sox_return_1d numeric(12, 6);
@@ -948,6 +1047,10 @@ alter table stock_feature_daily add column if not exists gold_return_5d numeric(
 alter table stock_feature_daily add column if not exists copper_return_5d numeric(12, 6);
 alter table stock_feature_daily add column if not exists china_proxy_return_1d numeric(12, 6);
 alter table stock_feature_daily add column if not exists china_proxy_return_5d numeric(12, 6);
+alter table stock_feature_daily add column if not exists china_industrial_production_yoy numeric(12, 6);
+alter table stock_feature_daily add column if not exists china_retail_sales_yoy numeric(12, 6);
+alter table stock_feature_daily add column if not exists bdi_return_5d numeric(12, 6);
+alter table stock_feature_daily add column if not exists scfi_return_5d numeric(12, 6);
 alter table stock_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
 alter table stock_feature_daily add column if not exists peer_tsm_return_1d numeric(12, 6);
 alter table stock_feature_daily add column if not exists peer_asml_return_1d numeric(12, 6);

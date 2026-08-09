@@ -18,6 +18,14 @@ async function ensureMacroTables(client) {
     alter table if exists market_daily_factors add column if not exists china_cpi_yoy numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists china_ppi_yoy numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists china_usdcny_close numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists china_industrial_production_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists china_retail_sales_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists bdi_close numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists bdi_return_1d numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists bdi_observed_date date;
+    alter table if exists market_daily_factors add column if not exists scfi_close numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists scfi_return_1d numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists scfi_observed_date date;
     alter table if exists market_daily_factors add column if not exists peer_nvda_close numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists peer_tsm_close numeric(18, 6);
@@ -41,6 +49,19 @@ async function ensureMacroTables(client) {
     alter table if exists market_daily_factors add column if not exists semiconductor_nand_price_return_5d numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists semiconductor_hbm_supply_signal numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists semiconductor_memory_cycle_score numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_fed_funds_rate numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists us_fed_balance_sheet numeric(24, 6);
+    alter table if exists market_daily_factors add column if not exists us_cpi_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_core_cpi_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_unemployment_rate numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_consumer_sentiment numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists us_industrial_production_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_export_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_consumer_sentiment numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists kr_leading_index_cycle numeric(18, 6);
+    alter table if exists market_daily_factors add column if not exists kr_unemployment_rate numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_manufacturing_bsi numeric(18, 6);
 
     create table if not exists macro_indicator_daily (
       trade_date date not null,
@@ -103,6 +124,14 @@ async function ensureMacroTables(client) {
       china_cpi_yoy numeric(12, 6),
       china_ppi_yoy numeric(12, 6),
       china_usdcny_close numeric(18, 6),
+      china_industrial_production_yoy numeric(12, 6),
+      china_retail_sales_yoy numeric(12, 6),
+      bdi_close numeric(18, 6),
+      bdi_return_5d numeric(12, 6),
+      bdi_observed_date date,
+      scfi_close numeric(18, 6),
+      scfi_return_5d numeric(12, 6),
+      scfi_observed_date date,
       peer_nvda_close numeric(18, 6),
       peer_nvda_return_1d numeric(12, 6),
       peer_tsm_close numeric(18, 6),
@@ -136,6 +165,19 @@ async function ensureMacroTables(client) {
       vix_return_1d numeric(12, 6),
       vix_return_5d numeric(12, 6),
       vkospi_close numeric(18, 6),
+      us_fed_funds_rate numeric(18, 6),
+      us_fed_balance_sheet numeric(24, 6),
+      us_cpi_yoy numeric(12, 6),
+      us_core_cpi_yoy numeric(12, 6),
+      us_unemployment_rate numeric(12, 6),
+      us_consumer_sentiment numeric(18, 6),
+      us_industrial_production_yoy numeric(12, 6),
+      us_retail_sales_yoy numeric(12, 6),
+      kr_export_yoy numeric(12, 6),
+      kr_consumer_sentiment numeric(18, 6),
+      kr_leading_index_cycle numeric(18, 6),
+      kr_unemployment_rate numeric(12, 6),
+      kr_manufacturing_bsi numeric(18, 6),
       macro_risk_regime varchar(20),
       macro_liquidity_regime varchar(20),
       is_fomc_day smallint not null default 0,
@@ -162,6 +204,14 @@ async function ensureMacroTables(client) {
     alter table macro_feature_daily add column if not exists china_cpi_yoy numeric(12, 6);
     alter table macro_feature_daily add column if not exists china_ppi_yoy numeric(12, 6);
     alter table macro_feature_daily add column if not exists china_usdcny_close numeric(18, 6);
+    alter table macro_feature_daily add column if not exists china_industrial_production_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists china_retail_sales_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists bdi_close numeric(18, 6);
+    alter table macro_feature_daily add column if not exists bdi_return_5d numeric(12, 6);
+    alter table macro_feature_daily add column if not exists bdi_observed_date date;
+    alter table macro_feature_daily add column if not exists scfi_close numeric(18, 6);
+    alter table macro_feature_daily add column if not exists scfi_return_5d numeric(12, 6);
+    alter table macro_feature_daily add column if not exists scfi_observed_date date;
     alter table macro_feature_daily add column if not exists peer_nvda_close numeric(18, 6);
     alter table macro_feature_daily add column if not exists peer_nvda_return_1d numeric(12, 6);
     alter table macro_feature_daily add column if not exists peer_tsm_close numeric(18, 6);
@@ -188,6 +238,19 @@ async function ensureMacroTables(client) {
     alter table macro_feature_daily add column if not exists semiconductor_nand_price_return_5d numeric(12, 6);
     alter table macro_feature_daily add column if not exists semiconductor_hbm_supply_signal numeric(12, 6);
     alter table macro_feature_daily add column if not exists semiconductor_memory_cycle_score numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_fed_funds_rate numeric(18, 6);
+    alter table macro_feature_daily add column if not exists us_fed_balance_sheet numeric(24, 6);
+    alter table macro_feature_daily add column if not exists us_cpi_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_core_cpi_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_unemployment_rate numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
+    alter table macro_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
+    alter table macro_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
+    alter table macro_feature_daily add column if not exists kr_unemployment_rate numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_manufacturing_bsi numeric(18, 6);
   `);
 }
 
@@ -214,6 +277,10 @@ const MARKET_FACTOR_INDICATOR_DEFINITIONS = [
   ["china_cpi_yoy", "China CPI YoY", "china_macro", "ratio"],
   ["china_ppi_yoy", "China PPI YoY", "china_macro", "ratio"],
   ["china_usdcny_close", "USD/CNY Close", "china_macro", "level"],
+  ["china_industrial_production_yoy", "China Industrial Production YoY", "china_macro", "ratio"],
+  ["china_retail_sales_yoy", "China Retail Sales YoY", "china_macro", "ratio"],
+  ["bdi_close", "Baltic Dry Index Close", "freight", "level"],
+  ["scfi_close", "Shanghai Containerized Freight Index Close", "freight", "level"],
   ["peer_nvda_close", "NVIDIA Close", "semiconductor_peer", "level"],
   ["peer_tsm_close", "TSMC Close", "semiconductor_peer", "level"],
   ["peer_asml_close", "ASML Close", "semiconductor_peer", "level"],
@@ -242,6 +309,19 @@ const MARKET_FACTOR_INDICATOR_DEFINITIONS = [
   ["vix_close", "VIX Close", "risk", "level"],
   ["vix_return_1d", "VIX 1D Return", "risk", "ratio"],
   ["vkospi_close", "VKOSPI Close", "risk", "level"],
+  ["us_fed_funds_rate", "US Fed Funds Rate", "us_macro", "percent"],
+  ["us_fed_balance_sheet", "Fed Balance Sheet", "us_macro", "level"],
+  ["us_cpi_yoy", "US CPI YoY", "us_macro", "ratio"],
+  ["us_core_cpi_yoy", "US Core CPI YoY", "us_macro", "ratio"],
+  ["us_unemployment_rate", "US Unemployment Rate", "us_macro", "percent"],
+  ["us_consumer_sentiment", "US Consumer Sentiment", "us_macro", "level"],
+  ["us_industrial_production_yoy", "US Industrial Production YoY", "us_macro", "ratio"],
+  ["us_retail_sales_yoy", "US Retail Sales YoY", "us_macro", "ratio"],
+  ["kr_export_yoy", "Korea Export YoY", "kr_macro", "ratio"],
+  ["kr_consumer_sentiment", "Korea Consumer Sentiment", "kr_macro", "level"],
+  ["kr_leading_index_cycle", "Korea Leading Index Cycle", "kr_macro", "level"],
+  ["kr_unemployment_rate", "Korea Unemployment Rate", "kr_macro", "percent"],
+  ["kr_manufacturing_bsi", "Korea Manufacturing BSI", "kr_macro", "level"],
 ];
 
 const EVENT_DEFINITIONS = [
@@ -285,6 +365,14 @@ export async function refreshMacroLayer(client) {
       china_cpi_yoy,
       china_ppi_yoy,
       china_usdcny_close,
+      china_industrial_production_yoy,
+      china_retail_sales_yoy,
+      bdi_close,
+      bdi_return_1d,
+      bdi_observed_date,
+      scfi_close,
+      scfi_return_1d,
+      scfi_observed_date,
       peer_nvda_close,
       peer_nvda_return_1d,
       peer_tsm_close,
@@ -308,6 +396,19 @@ export async function refreshMacroLayer(client) {
       semiconductor_nand_price_return_5d,
       semiconductor_hbm_supply_signal,
       semiconductor_memory_cycle_score,
+      us_fed_funds_rate,
+      us_fed_balance_sheet,
+      us_cpi_yoy,
+      us_core_cpi_yoy,
+      us_unemployment_rate,
+      us_consumer_sentiment,
+      us_industrial_production_yoy,
+      us_retail_sales_yoy,
+      kr_export_yoy,
+      kr_consumer_sentiment,
+      kr_leading_index_cycle,
+      kr_unemployment_rate,
+      kr_manufacturing_bsi,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,
@@ -490,6 +591,14 @@ export async function refreshMacroLayer(client) {
       china_cpi_yoy,
       china_ppi_yoy,
       china_usdcny_close,
+      china_industrial_production_yoy,
+      china_retail_sales_yoy,
+      bdi_close,
+      bdi_return_5d,
+      bdi_observed_date,
+      scfi_close,
+      scfi_return_5d,
+      scfi_observed_date,
       peer_nvda_close,
       peer_nvda_return_1d,
       peer_tsm_close,
@@ -516,6 +625,19 @@ export async function refreshMacroLayer(client) {
       semiconductor_nand_price_return_5d,
       semiconductor_hbm_supply_signal,
       semiconductor_memory_cycle_score,
+      us_fed_funds_rate,
+      us_fed_balance_sheet,
+      us_cpi_yoy,
+      us_core_cpi_yoy,
+      us_unemployment_rate,
+      us_consumer_sentiment,
+      us_industrial_production_yoy,
+      us_retail_sales_yoy,
+      kr_export_yoy,
+      kr_consumer_sentiment,
+      kr_leading_index_cycle,
+      kr_unemployment_rate,
+      kr_manufacturing_bsi,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,
@@ -551,6 +673,8 @@ export async function refreshMacroLayer(client) {
         lag(m.gold_close, 5) over (order by m.trade_date) as gold_close_lag5,
         lag(m.copper_close, 5) over (order by m.trade_date) as copper_close_lag5,
         lag(m.china_proxy_close, 5) over (order by m.trade_date) as china_proxy_close_lag5,
+        lag(m.bdi_close, 5) over (order by m.trade_date) as bdi_close_lag5,
+        lag(m.scfi_close, 5) over (order by m.trade_date) as scfi_close_lag5,
         lag(m.semiconductor_peer_avg_return_1d, 2) over (order by m.trade_date) as semiconductor_peer_avg_return_1d_lag2,
         lag(m.semiconductor_peer_avg_return_1d, 4) over (order by m.trade_date) as semiconductor_peer_avg_return_1d_lag4
       from market_daily_factors m
@@ -591,6 +715,14 @@ export async function refreshMacroLayer(client) {
       china_cpi_yoy,
       china_ppi_yoy,
       china_usdcny_close,
+      china_industrial_production_yoy,
+      china_retail_sales_yoy,
+      bdi_close,
+      case when coalesce(bdi_close_lag5, 0) = 0 then null else bdi_close / bdi_close_lag5 - 1 end as bdi_return_5d,
+      bdi_observed_date,
+      scfi_close,
+      case when coalesce(scfi_close_lag5, 0) = 0 then null else scfi_close / scfi_close_lag5 - 1 end as scfi_return_5d,
+      scfi_observed_date,
       peer_nvda_close,
       peer_nvda_return_1d,
       peer_tsm_close,
@@ -632,6 +764,19 @@ export async function refreshMacroLayer(client) {
       semiconductor_nand_price_return_5d,
       semiconductor_hbm_supply_signal,
       semiconductor_memory_cycle_score,
+      us_fed_funds_rate,
+      us_fed_balance_sheet,
+      us_cpi_yoy,
+      us_core_cpi_yoy,
+      us_unemployment_rate,
+      us_consumer_sentiment,
+      us_industrial_production_yoy,
+      us_retail_sales_yoy,
+      kr_export_yoy,
+      kr_consumer_sentiment,
+      kr_leading_index_cycle,
+      kr_unemployment_rate,
+      kr_manufacturing_bsi,
       sp500_return_1d,
       nasdaq_return_1d,
       sox_return_1d,

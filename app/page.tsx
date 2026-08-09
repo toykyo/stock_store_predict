@@ -96,6 +96,22 @@ function formatElapsedSeconds(value: number | null | undefined) {
   return `${seconds}s`;
 }
 
+function StockBadges({ badges }: { badges: string[] }) {
+  if (badges.length === 0) {
+    return null;
+  }
+
+  return (
+    <span className="stock-badge-list">
+      {badges.map((badge) => (
+        <small className="stock-badge-chip" key={badge}>
+          {badge}
+        </small>
+      ))}
+    </span>
+  );
+}
+
 export default async function HomePage({
   searchParams,
 }: {
@@ -218,6 +234,9 @@ export default async function HomePage({
             <h2>Current macro regime</h2>
             <small>Common market context shared across the full Korea stock universe. This is the live status of the new macro layer.</small>
           </div>
+          <Link className="detail-link" href="/macro/oil-fx">
+            Oil / FX detail
+          </Link>
         </div>
         <div className="metrics-grid">
           <MetricCard label="macro date" value={formatDate(overview.macroStatus.latestTradeDate)} />
@@ -243,6 +262,10 @@ export default async function HomePage({
           <MetricCard label="Copper 5D" value={formatPercent(overview.macroStatus.copperReturn5d)} />
           <MetricCard label="China proxy 1D" value={formatPercent(overview.macroStatus.chinaProxyReturn1d)} />
           <MetricCard label="China proxy 5D" value={formatPercent(overview.macroStatus.chinaProxyReturn5d)} />
+          <MetricCard label="SCFI close" value={overview.macroStatus.scfiClose === null ? "-" : overview.macroStatus.scfiClose.toFixed(2)} />
+          <MetricCard label="SCFI 5D" value={formatPercent(overview.macroStatus.scfiReturn5d)} />
+          <MetricCard label="SCFI obs" value={formatDate(overview.macroStatus.scfiObservedDate)} />
+          <MetricCard label="SCFI lag days" value={overview.macroStatus.scfiLagDays === null ? "-" : String(overview.macroStatus.scfiLagDays)} />
           <MetricCard label="SOX 1D" value={formatPercent(overview.macroStatus.soxReturn1d)} />
           <MetricCard label="VIX close" value={overview.macroStatus.vixClose === null ? "-" : overview.macroStatus.vixClose.toFixed(2)} />
           <MetricCard label="VIX 1D" value={formatPercent(overview.macroStatus.vixReturn1d)} />
@@ -301,8 +324,8 @@ export default async function HomePage({
           <div className="panel-header">
             <div>
               <p className="eyebrow">1. Trend Rise Recommendations</p>
-              <h2>추세 지속형 상승 후보</h2>
-              <small>가격 구조와 모멘텀이 상대적으로 유지되는 종목만 따로 본 추천 보드입니다. 클릭하면 상세 페이지로 이동합니다.</small>
+              <h2>추세 상승 후보</h2>
+              <small>가격 구조와 모멘텀이 유지되는 종목만 별도로 보여줍니다. 종목명을 누르면 상세 페이지로 이동합니다.</small>
             </div>
           </div>
           <div className="table-block">
@@ -324,8 +347,9 @@ export default async function HomePage({
                       <strong>{row.name}</strong>
                     </Link>
                     <small>{row.ticker}</small>
-                    <small>{row.sectorName ?? "-"}</small>
+                    <small>{row.industryName ?? row.sectorName ?? "-"}</small>
                     <small>{getStrategyLabel(row.strategyType)} / overall {row.rank}</small>
+                    <StockBadges badges={row.badges} />
                   </span>
                   <span>
                     <strong>{formatRatio(row.probability)}</strong>
@@ -337,7 +361,7 @@ export default async function HomePage({
                     </strong>
                     <small>
                       Pre {row.preFilterStatus ?? "-"}
-                      {riskScore === null ? "" : ` · Risk ${riskScore}`}
+                      {riskScore === null ? "" : ` | Risk ${riskScore}`}
                     </small>
                     {row.strategyReason ? <small>{row.strategyReason}</small> : null}
                     {row.financialReasonSummary ? <small>{formatFinancialReasonSummary(row.financialReasonSummary)}</small> : null}
@@ -356,8 +380,8 @@ export default async function HomePage({
           <div className="panel-header">
             <div>
               <p className="eyebrow">2. Rebound Rise Recommendations</p>
-              <h2>반등형 상승 후보</h2>
-              <small>최근 약세였지만 이벤트, 거래량, 수급, 단기 반전 신호가 보이는 종목을 따로 본 추천 보드입니다.</small>
+              <h2>반등 상승 후보</h2>
+              <small>최근 약세였지만 수급, 거래대금, 되돌림 신호가 보이는 종목을 별도로 보여줍니다.</small>
             </div>
           </div>
           <div className="table-block">
@@ -379,8 +403,9 @@ export default async function HomePage({
                       <strong>{row.name}</strong>
                     </Link>
                     <small>{row.ticker}</small>
-                    <small>{row.sectorName ?? "-"}</small>
+                    <small>{row.industryName ?? row.sectorName ?? "-"}</small>
                     <small>{getStrategyLabel(row.strategyType)} / overall {row.rank}</small>
+                    <StockBadges badges={row.badges} />
                   </span>
                   <span>
                     <strong>{formatRatio(row.probability)}</strong>
@@ -392,7 +417,7 @@ export default async function HomePage({
                     </strong>
                     <small>
                       Pre {row.preFilterStatus ?? "-"}
-                      {riskScore === null ? "" : ` · Risk ${riskScore}`}
+                      {riskScore === null ? "" : ` | Risk ${riskScore}`}
                     </small>
                     {row.strategyReason ? <small>{row.strategyReason}</small> : null}
                     {row.financialReasonSummary ? <small>{formatFinancialReasonSummary(row.financialReasonSummary)}</small> : null}
@@ -406,6 +431,7 @@ export default async function HomePage({
             ) : null}
           </div>
         </section>
+
         <section className="panel">
           <div className="panel-header">
             <div>
@@ -418,22 +444,22 @@ export default async function HomePage({
             <div className="stock-summary-card">
               <span>Finance pass</span>
               <strong>{financePassCount}</strong>
-              <small>현재 상위 추천군 중 재무 후검증을 가장 깔끔하게 통과한 종목 수입니다.</small>
+              <small>현재 상위 추천군 중 재무 위험이 낮아 비교적 바로 검토 가능한 종목 수입니다.</small>
             </div>
             <div className="stock-summary-card">
               <span>Finance review</span>
               <strong>{financeReviewCount}</strong>
-              <small>모델은 선호하지만 레버리지, 유동성, 수익성 등에서 추가 검토가 필요한 종목 수입니다.</small>
+              <small>모델 신호는 있으나 부채, 유동성, 수익성 측면의 추가 확인이 필요한 종목 수입니다.</small>
             </div>
             <div className="stock-summary-card">
               <span>Finance unavailable</span>
               <strong>{financeUnavailableCount}</strong>
-              <small>재무 커버리지가 비어 있어 상세 페이지에서 누락 항목을 확인해야 하는 종목 수입니다.</small>
+              <small>재무 커버리지가 비어 있어 상세 페이지에서 원문 항목을 별도로 확인해야 하는 종목 수입니다.</small>
             </div>
             <div className="stock-summary-card">
               <span>Neutral strategy</span>
               <strong>{overview.stockStrategyCounts.neutral}</strong>
-              <small>추세형도 반등형도 아닌 중립 버킷에 남아 있는 종목 수입니다.</small>
+              <small>추세도 반등도 아닌 중립 전략군에 속한 종목 수입니다.</small>
             </div>
           </div>
           <div className="table-block compact-table-block">
@@ -451,8 +477,9 @@ export default async function HomePage({
                     <strong>{row.name}</strong>
                   </Link>
                   <small>{row.ticker}</small>
-                  <small>{row.sectorName ?? "-"}</small>
+                  <small>{row.industryName ?? row.sectorName ?? "-"}</small>
                   <small>{getStrategyLabel(row.strategyType)}</small>
+                  <StockBadges badges={row.badges} />
                 </span>
                 <span>{formatRatio(row.probability)}</span>
                 <span>{formatFinancialReasonSummary(row.financialReasonSummary) ?? "주요 재무 경고 없음"}</span>

@@ -1,15 +1,44 @@
-﻿import { getEnv } from "../lib/env.mjs";
+import { getEnv } from "../lib/env.mjs";
 import { asDecimalPercent, computeReturn, fetchJson, minusDays, toCompactDate } from "../lib/http.mjs";
 
 function isConfigured(value) {
   return Boolean(value) && !value.startsWith("your-");
 }
 
-function buildEcosUrl({ statCode, itemCode1 = "?", itemCode2 = "?", itemCode3 = "?", tradeDate, apiKey }) {
+function minusMonths(dateText, months) {
+  const date = new Date(`${dateText}T00:00:00+09:00`);
+  date.setMonth(date.getMonth() - months);
+  return date.toISOString().slice(0, 10);
+}
+
+function toCompactMonth(dateText) {
+  return dateText.replaceAll("-", "").slice(0, 6);
+}
+
+function shiftYearMonth(yearMonth, deltaYears) {
+  const year = Number(yearMonth.slice(0, 4));
+  const month = yearMonth.slice(4, 6);
+  return `${String(year + deltaYears).padStart(4, "0")}${month}`;
+}
+
+function buildEcosUrl({
+  statCode,
+  cycle = "D",
+  itemCode1 = "?",
+  itemCode2 = "?",
+  itemCode3 = "?",
+  tradeDate,
+  apiKey,
+  lookbackPeriods = null,
+}) {
   const baseUrl = getEnv("ECOS_BASE_URL", "https://ecos.bok.or.kr/api");
-  const start = toCompactDate(minusDays(tradeDate, 10));
-  const end = toCompactDate(tradeDate);
-  return `${baseUrl}/StatisticSearch/${apiKey}/json/kr/1/100/${statCode}/D/${start}/${end}/${itemCode1}/${itemCode2}/${itemCode3}`;
+  const normalizedCycle = String(cycle || "D").toUpperCase();
+  const start =
+    normalizedCycle === "M"
+      ? toCompactMonth(minusMonths(tradeDate, Number.isFinite(lookbackPeriods) ? lookbackPeriods : 18))
+      : toCompactDate(minusDays(tradeDate, Number.isFinite(lookbackPeriods) ? lookbackPeriods : 10));
+  const end = normalizedCycle === "M" ? toCompactMonth(tradeDate) : toCompactDate(tradeDate);
+  return `${baseUrl}/StatisticSearch/${apiKey}/json/kr/1/200/${statCode}/${normalizedCycle}/${start}/${end}/${itemCode1}/${itemCode2}/${itemCode3}`;
 }
 
 async function fetchEcosSeries(config, tradeDate, apiKey) {
@@ -21,18 +50,45 @@ async function fetchEcosSeries(config, tradeDate, apiKey) {
   const payload = await fetchJson(url);
   const rows = payload?.StatisticSearch?.row ?? [];
   const normalized = rows
-    .map((row) => Number(row.DATA_VALUE))
-    .filter((value) => Number.isFinite(value))
-    .reverse();
+    .map((row) => ({
+      time: String(row.TIME ?? ""),
+      value: Number(row.DATA_VALUE),
+      unit: row.UNIT_NAME ?? null,
+    }))
+    .filter((row) => row.time && Number.isFinite(row.value))
+    .sort((left, right) => left.time.localeCompare(right.time));
 
-  const current = normalized.at(-1);
-  const previous = normalized.length > 1 ? normalized.at(-2) : null;
+  const currentRow = normalized.at(-1);
+  const previousRow = normalized.length > 1 ? normalized.at(-2) : null;
 
-  if (!Number.isFinite(current)) {
+  if (!currentRow || !Number.isFinite(currentRow.value)) {
     return null;
   }
 
-  return { current, previous };
+  let previousYear = null;
+  if (String(config.cycle || "D").toUpperCase() === "M" && currentRow.time.length >= 6) {
+    const targetTime = shiftYearMonth(currentRow.time.slice(0, 6), -1);
+    previousYear = normalized.find((row) => row.time.slice(0, 6) === targetTime) ?? null;
+  }
+
+  return {
+    current: currentRow.value,
+    previous: previousRow?.value ?? null,
+    previousYear: previousYear?.value ?? null,
+    observedTime: currentRow.time,
+    unit: currentRow.unit,
+  };
+}
+
+function getEcosSeriesConfig(prefix, defaults = {}) {
+  return {
+    statCode: getEnv(`${prefix}_STAT_CODE`, defaults.statCode ?? ""),
+    cycle: getEnv(`${prefix}_CYCLE`, defaults.cycle ?? "D"),
+    itemCode1: getEnv(`${prefix}_ITEM_CODE1`, defaults.itemCode1 ?? ""),
+    itemCode2: getEnv(`${prefix}_ITEM_CODE2`, defaults.itemCode2 ?? "?"),
+    itemCode3: getEnv(`${prefix}_ITEM_CODE3`, defaults.itemCode3 ?? "?"),
+    lookbackPeriods: Number(getEnv(`${prefix}_LOOKBACK_PERIODS`, String(defaults.lookbackPeriods ?? ""))) || defaults.lookbackPeriods,
+  };
 }
 
 export async function collectEcosFactors(tradeDate) {
@@ -47,42 +103,44 @@ export async function collectEcosFactors(tradeDate) {
     };
   }
 
-  const usdkrw = await fetchEcosSeries(
-    {
-      statCode: getEnv("ECOS_USDKRW_STAT_CODE"),
-      itemCode1: getEnv("ECOS_USDKRW_ITEM_CODE1"),
-      itemCode2: getEnv("ECOS_USDKRW_ITEM_CODE2", "?"),
-      itemCode3: getEnv("ECOS_USDKRW_ITEM_CODE3", "?"),
-    },
+  const usdkrw = await fetchEcosSeries(getEcosSeriesConfig("ECOS_USDKRW"), tradeDate, apiKey);
+  const kr10y = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR10Y"), tradeDate, apiKey);
+  const kr3y = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR3Y"), tradeDate, apiKey);
+  const krExport = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR_EXPORT", { cycle: "M", lookbackPeriods: 18 }), tradeDate, apiKey);
+  const krConsumerSentiment = await fetchEcosSeries(
+    getEcosSeriesConfig("ECOS_KR_CONSUMER_SENTIMENT", { cycle: "M", itemCode2: "99988", lookbackPeriods: 18 }),
     tradeDate,
     apiKey,
   );
-
-  const kr10y = await fetchEcosSeries(
-    {
-      statCode: getEnv("ECOS_KR10Y_STAT_CODE"),
-      itemCode1: getEnv("ECOS_KR10Y_ITEM_CODE1"),
-      itemCode2: getEnv("ECOS_KR10Y_ITEM_CODE2", "?"),
-      itemCode3: getEnv("ECOS_KR10Y_ITEM_CODE3", "?"),
-    },
+  const krLeadingIndex = await fetchEcosSeries(
+    getEcosSeriesConfig("ECOS_KR_LEADING_INDEX", { cycle: "M", lookbackPeriods: 18 }),
     tradeDate,
     apiKey,
   );
-
-  const kr3y = await fetchEcosSeries(
-    {
-      statCode: getEnv("ECOS_KR3Y_STAT_CODE"),
-      itemCode1: getEnv("ECOS_KR3Y_ITEM_CODE1"),
-      itemCode2: getEnv("ECOS_KR3Y_ITEM_CODE2", "?"),
-      itemCode3: getEnv("ECOS_KR3Y_ITEM_CODE3", "?"),
-    },
+  const krUnemployment = await fetchEcosSeries(
+    getEcosSeriesConfig("ECOS_KR_UNEMPLOYMENT", { cycle: "M", itemCode2: "I28B", lookbackPeriods: 18 }),
+    tradeDate,
+    apiKey,
+  );
+  const krManufacturingBsi = await fetchEcosSeries(
+    getEcosSeriesConfig("ECOS_KR_MANUFACTURING_BSI", { cycle: "M", itemCode2: "C0000", lookbackPeriods: 18 }),
     tradeDate,
     apiKey,
   );
 
   return {
     collector: "collectEcosFactors",
-    status: usdkrw || kr10y || kr3y ? "completed" : "empty",
+    status:
+      usdkrw ||
+      kr10y ||
+      kr3y ||
+      krExport ||
+      krConsumerSentiment ||
+      krLeadingIndex ||
+      krUnemployment ||
+      krManufacturingBsi
+        ? "completed"
+        : "empty",
     detail: "ECOS factors collected.",
     source: getEnv("ECOS_BASE_URL", "https://ecos.bok.or.kr/api"),
     row: {
@@ -92,6 +150,11 @@ export async function collectEcosFactors(tradeDate) {
       kr_10y_yield: kr10y ? asDecimalPercent(kr10y.current) : undefined,
       kr_3y_yield: kr3y ? asDecimalPercent(kr3y.current) : undefined,
       kr_term_spread_10y_3y: kr10y && kr3y ? asDecimalPercent(kr10y.current - kr3y.current) : undefined,
+      kr_export_yoy: krExport ? computeReturn(krExport.current, krExport.previousYear) : undefined,
+      kr_consumer_sentiment: krConsumerSentiment?.current,
+      kr_leading_index_cycle: krLeadingIndex?.current,
+      kr_unemployment_rate: krUnemployment ? asDecimalPercent(krUnemployment.current) : undefined,
+      kr_manufacturing_bsi: krManufacturingBsi?.current,
       collected_at: new Date().toISOString(),
     },
   };

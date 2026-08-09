@@ -16,6 +16,42 @@ async function getKnownTickers(client, rows) {
   return new Set(result.rows.map((row) => row.ticker));
 }
 
+export async function upsertStockKiwoomBasicFinancialRows(client, rows) {
+  if (!rows?.length) return;
+  await client.query(`
+    create table if not exists stock_kiwoom_basic_financial_daily (
+      trade_date date not null,
+      ticker varchar(20) not null,
+      stock_name varchar(100), settlement_month numeric(6, 0), capital_hundred_mil numeric(24, 4),
+      market_cap_hundred_mil numeric(24, 4), foreign_limit_exhaustion_rate numeric(12, 6), credit_ratio numeric(12, 6),
+      per numeric(18, 6), eps numeric(24, 4), roe numeric(12, 6), pbr numeric(18, 6), enterprise_value numeric(24, 4), bps numeric(24, 4),
+      revenue_hundred_mil numeric(24, 4), operating_income_hundred_mil numeric(24, 4), net_income_hundred_mil numeric(24, 4),
+      collected_at timestamp not null default current_timestamp,
+      primary key (trade_date, ticker)
+    );
+    create index if not exists idx_stock_kiwoom_basic_financial_ticker_date
+      on stock_kiwoom_basic_financial_daily (ticker, trade_date desc);
+  `);
+  const knownTickers = await getKnownTickers(client, rows);
+  for (const row of rows) {
+    if (!row.trade_date || !row.ticker || !knownTickers.has(row.ticker)) continue;
+    await client.query(`
+      insert into stock_kiwoom_basic_financial_daily (
+        trade_date, ticker, stock_name, settlement_month, capital_hundred_mil, market_cap_hundred_mil,
+        foreign_limit_exhaustion_rate, credit_ratio, per, eps, roe, pbr, enterprise_value, bps,
+        revenue_hundred_mil, operating_income_hundred_mil, net_income_hundred_mil
+      ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      on conflict (trade_date, ticker) do update set
+        stock_name=excluded.stock_name, settlement_month=excluded.settlement_month, capital_hundred_mil=excluded.capital_hundred_mil,
+        market_cap_hundred_mil=excluded.market_cap_hundred_mil, foreign_limit_exhaustion_rate=excluded.foreign_limit_exhaustion_rate,
+        credit_ratio=excluded.credit_ratio, per=excluded.per, eps=excluded.eps, roe=excluded.roe, pbr=excluded.pbr,
+        enterprise_value=excluded.enterprise_value, bps=excluded.bps, revenue_hundred_mil=excluded.revenue_hundred_mil,
+        operating_income_hundred_mil=excluded.operating_income_hundred_mil, net_income_hundred_mil=excluded.net_income_hundred_mil,
+        collected_at=current_timestamp
+    `, [row.trade_date,row.ticker,row.stock_name,row.settlement_month,row.capital_hundred_mil,row.market_cap_hundred_mil,row.foreign_limit_exhaustion_rate,row.credit_ratio,row.per,row.eps,row.roe,row.pbr,row.enterprise_value,row.bps,row.revenue_hundred_mil,row.operating_income_hundred_mil,row.net_income_hundred_mil]);
+  }
+}
+
 export async function upsertStockForeignOwnershipRows(client, rows) {
   const knownTickers = await getKnownTickers(client, rows);
 
