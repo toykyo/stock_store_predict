@@ -28,16 +28,29 @@ async function fetchKrx(url, tradeDate) {
     return null;
   }
 
-  return fetchJson(url, {
-    method: "POST",
-    headers: {
-      AUTH_KEY: apiKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      basDd: toCompactDate(tradeDate),
-    }),
-  });
+  const configuredRetries = Number(getEnv("KRX_TRANSIENT_RETRY_COUNT", "1"));
+  const configuredBackoff = Number(getEnv("KRX_TRANSIENT_RETRY_BACKOFF_MS", "10000"));
+  const retries = Number.isFinite(configuredRetries) && configuredRetries >= 0 ? Math.min(3, Math.floor(configuredRetries)) : 1;
+  const backoffMs = Number.isFinite(configuredBackoff) && configuredBackoff >= 0 ? configuredBackoff : 10000;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fetchJson(url, {
+        method: "POST",
+        headers: {
+          AUTH_KEY: apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ basDd: toCompactDate(tradeDate) }),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const transient = /HTTP (429|5\d\d)\b|fetch failed|ECONNRESET|ETIMEDOUT|AbortError/i.test(message)
+        || error instanceof SyntaxError;
+      if (!transient || attempt >= retries) throw error;
+      console.warn(`[krx] transient response; retry ${attempt + 1}/${retries} path=${new URL(url).pathname}`);
+      await sleep(backoffMs * (attempt + 1));
+    }
+  }
 }
 
 async function fetchKrxSequential(urls, tradeDate, delayMs = 120) {

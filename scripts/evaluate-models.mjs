@@ -139,13 +139,13 @@ function rankRowsByDate(rows, modelType) {
 
   const ranked = [];
   for (const [tradeDate, groupRows] of grouped.entries()) {
-    const featureStats = modelType === "stock"
+    const featureStats = modelType.startsWith("stock")
       ? buildFeatureStats(groupRows, [STOCK_PROGRAM_NET_BUY_FEATURE, STOCK_PROGRAM_TRADE_RATIO_FEATURE])
       : null;
 
     groupRows
       .map((row) => {
-        const score = modelType === "stock"
+        const score = modelType.startsWith("stock")
           ? row.probability
             + (STOCK_PROGRAM_NET_BUY_ALPHA * getFeatureZScore(row, STOCK_PROGRAM_NET_BUY_FEATURE, featureStats))
             + (STOCK_PROGRAM_TRADE_RATIO_ALPHA * getFeatureZScore(row, STOCK_PROGRAM_TRADE_RATIO_FEATURE, featureStats))
@@ -241,11 +241,11 @@ async function deleteHistoricalPredictions(client, modelType, modelVersion, date
     `
       delete from prediction_evaluation_daily
       where model_version = $1
-        and entity_type = 'stock'
+        and entity_type = $4
         and prediction_date >= $2
         and prediction_date <= $3
     `,
-    [modelVersion, dateFrom, dateTo],
+    [modelVersion, dateFrom, dateTo, modelType],
   );
 }
 
@@ -378,7 +378,7 @@ function addOneDay(dateText) {
 async function getEvaluationResumeWindow(client, modelRow, cliArgs) {
   const modelType = modelRow.model_type;
   const modelVersion = modelRow.model_version;
-  const entityType = modelType === "sector" ? "sector" : "stock";
+  const entityType = modelType === "sector" ? "sector" : modelType;
   const predictionTable = modelType === "sector" ? "sector_prediction_daily" : "stock_prediction_daily";
 
   const { rows } = await client.query(
@@ -521,11 +521,17 @@ async function evaluateModelHistory(client, modelRow) {
         sectorDateTo: toDateText(dateChunk.at(-1)),
         sectorModelVersion: modelVersion,
       }
-      : {
-        stockDateFrom: toDateText(dateChunk[0]),
-        stockDateTo: toDateText(dateChunk.at(-1)),
-        stockModelVersion: modelVersion,
-      }));
+      : modelType === "stock_1d"
+        ? {
+          stockOneDayDateFrom: toDateText(dateChunk[0]),
+          stockOneDayDateTo: toDateText(dateChunk.at(-1)),
+          stockOneDayModelVersion: modelVersion,
+        }
+        : {
+          stockDateFrom: toDateText(dateChunk[0]),
+          stockDateTo: toDateText(dateChunk.at(-1)),
+          stockModelVersion: modelVersion,
+        }));
 
     insertedRowCount += enrichedRows.length;
   }
@@ -548,7 +554,7 @@ async function evaluateModelHistory(client, modelRow) {
 async function run() {
   const result = await withClient(async (client) => {
     return withAdvisoryLock(client, PREDICTION_WRITE_LOCK_KEY, async () => {
-      const models = await getActiveModels(client);
+      const models = (await getActiveModels(client)).filter((row) => !row.metadata?.ticker);
       const outputs = [];
       const cliArgs = parseArgs(process.argv.slice(2));
       const filteredModels = cliArgs.modelType
@@ -556,6 +562,7 @@ async function run() {
         : models;
       const sectorModelRow = filteredModels.find((row) => row.model_type === "sector");
       const stockModelRow = filteredModels.find((row) => row.model_type === "stock");
+      const stockOneDayModelRow = filteredModels.find((row) => row.model_type === "stock_1d");
 
       if (sectorModelRow) {
         const sectorOutput = await withDeadlockRetry(() => evaluateModelHistory(client, sectorModelRow));
@@ -568,6 +575,13 @@ async function run() {
         const stockOutput = await withDeadlockRetry(() => evaluateModelHistory(client, stockModelRow));
         outputs.push({
           ...stockOutput,
+        });
+      }
+
+      if (stockOneDayModelRow) {
+        const stockOneDayOutput = await withDeadlockRetry(() => evaluateModelHistory(client, stockOneDayModelRow));
+        outputs.push({
+          ...stockOneDayOutput,
         });
       }
       return outputs;

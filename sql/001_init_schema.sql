@@ -79,6 +79,11 @@ alter table market_daily_factors add column if not exists sp500_return_1d numeri
 alter table market_daily_factors add column if not exists kosdaq_excess_return_vs_kospi numeric(12, 6);
 alter table market_daily_factors add column if not exists dxy_close numeric(18, 6);
 alter table market_daily_factors add column if not exists kr_3y_yield numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_base_rate numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_cp_91d_rate numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_cpi_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists kr_m2_yoy numeric(12, 6);
 alter table market_daily_factors add column if not exists kr_term_spread_10y_3y numeric(12, 6);
 alter table market_daily_factors add column if not exists us_2y_yield numeric(12, 6);
 alter table market_daily_factors add column if not exists us_term_spread_10y_2y numeric(12, 6);
@@ -130,6 +135,9 @@ alter table market_daily_factors add column if not exists us_unemployment_rate n
 alter table market_daily_factors add column if not exists us_consumer_sentiment numeric(18, 6);
 alter table market_daily_factors add column if not exists us_industrial_production_yoy numeric(12, 6);
 alter table market_daily_factors add column if not exists us_retail_sales_yoy numeric(12, 6);
+alter table market_daily_factors add column if not exists us_high_yield_spread numeric(12, 6);
+alter table market_daily_factors add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+alter table market_daily_factors add column if not exists us_10y_real_yield numeric(12, 6);
 alter table market_daily_factors add column if not exists kr_export_yoy numeric(12, 6);
 alter table market_daily_factors add column if not exists kr_consumer_sentiment numeric(18, 6);
 alter table market_daily_factors add column if not exists kr_leading_index_cycle numeric(18, 6);
@@ -161,6 +169,76 @@ create table if not exists macro_event_calendar (
     primary key (event_date, event_key)
 );
 
+-- Release events keep the scheduled, pre-release, and realized states separate.
+-- Consensus remains null until a licensed provider is connected.
+create table if not exists macro_release_event (
+    release_event_id bigserial primary key,
+    provider_event_key varchar(160) not null,
+    scheduled_at timestamp not null,
+    country_code varchar(12) not null,
+    indicator_key varchar(100) not null,
+    event_name varchar(200) not null,
+    importance varchar(20) not null default 'medium',
+    release_status varchar(30) not null default 'scheduled',
+    consensus_value numeric(18, 6),
+    consensus_source varchar(80),
+    consensus_checked_at timestamp,
+    actual_value numeric(18, 6),
+    previous_value numeric(18, 6),
+    outcome_class varchar(20),
+    source_url text,
+    source_name varchar(120) not null,
+    collected_at timestamp not null default current_timestamp,
+    unique (provider_event_key, scheduled_at)
+);
+
+-- Raw rows imported from a user-provided external calendar CSV.  This audit
+-- layer keeps the source values separate from the model-ready event mapping.
+create table if not exists macro_calendar_external_import_raw (
+    raw_import_id bigserial primary key,
+    source_name varchar(80) not null,
+    row_fingerprint varchar(64) not null,
+    source_file text not null,
+    event_date date not null,
+    event_time varchar(40),
+    currency_code varchar(12),
+    impact varchar(20),
+    event_name varchar(240) not null,
+    actual_text varchar(80),
+    forecast_text varchar(80),
+    previous_text varchar(80),
+    raw_payload jsonb not null,
+    imported_at timestamp not null default current_timestamp,
+    unique (source_name, row_fingerprint)
+);
+
+create index if not exists macro_calendar_external_import_raw_date_idx
+    on macro_calendar_external_import_raw (event_date, source_name);
+
+create table if not exists macro_release_scenario (
+    release_event_id bigint not null references macro_release_event(release_event_id) on delete cascade,
+    scenario_key varchar(20) not null,
+    macro_summary text not null,
+    factor_impacts_json jsonb not null default '[]'::jsonb,
+    sector_impacts_json jsonb not null default '[]'::jsonb,
+    stock_direction varchar(20) not null default 'neutral',
+    confidence numeric(6, 4),
+    llm_model varchar(120),
+    created_at timestamp not null default current_timestamp,
+    primary key (release_event_id, scenario_key)
+);
+
+create table if not exists macro_release_model_alignment (
+    release_event_id bigint not null references macro_release_event(release_event_id) on delete cascade,
+    model_version varchar(120) not null,
+    model_type varchar(30) not null,
+    prediction_date date not null,
+    alignment_status varchar(30) not null,
+    rationale text not null,
+    created_at timestamp not null default current_timestamp,
+    primary key (release_event_id, model_version, model_type, prediction_date)
+);
+
 create table if not exists semiconductor_external_factor_daily (
     trade_date date not null,
     factor_key varchar(120) not null,
@@ -172,6 +250,21 @@ create table if not exists semiconductor_external_factor_daily (
     note text,
     collected_at timestamp not null default current_timestamp,
     primary key (trade_date, factor_key)
+);
+
+create table if not exists semiconductor_ai_capex_event (
+    company varchar(20) not null,
+    concept_name varchar(160) not null,
+    fiscal_year integer not null,
+    fiscal_period varchar(10) not null,
+    form varchar(20),
+    period_end date not null,
+    announcement_date date not null,
+    capex_value numeric(24, 6) not null,
+    source_url text,
+    note text,
+    collected_at timestamp not null default current_timestamp,
+    primary key (company, concept_name, fiscal_year, fiscal_period, period_end)
 );
 
 alter table semiconductor_external_factor_daily alter column source_name type text;
@@ -300,6 +393,12 @@ alter table macro_feature_daily add column if not exists us_unemployment_rate nu
 alter table macro_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
 alter table macro_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
 alter table macro_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+alter table macro_feature_daily add column if not exists kr_base_rate numeric(12, 6);
+alter table macro_feature_daily add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+alter table macro_feature_daily add column if not exists kr_cp_91d_rate numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_high_yield_spread numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+alter table macro_feature_daily add column if not exists us_10y_real_yield numeric(12, 6);
 alter table macro_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
 alter table macro_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
 alter table macro_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
@@ -859,6 +958,12 @@ alter table sector_feature_daily add column if not exists us_unemployment_rate n
 alter table sector_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
 alter table sector_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
 alter table sector_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+alter table sector_feature_daily add column if not exists kr_base_rate numeric(12, 6);
+alter table sector_feature_daily add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+alter table sector_feature_daily add column if not exists kr_cp_91d_rate numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_high_yield_spread numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+alter table sector_feature_daily add column if not exists us_10y_real_yield numeric(12, 6);
 alter table sector_feature_daily add column if not exists brent_return_5d numeric(12, 6);
 alter table sector_feature_daily add column if not exists nasdaq_return_1d numeric(12, 6);
 alter table sector_feature_daily add column if not exists sox_return_1d numeric(12, 6);
@@ -1038,6 +1143,18 @@ alter table stock_feature_daily add column if not exists us_unemployment_rate nu
 alter table stock_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
 alter table stock_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
 alter table stock_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_base_rate numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_cp_91d_rate numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_credit_spread_x_financial numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_credit_spread_x_construction numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_credit_spread_x_high_debt numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_cp_91d_rate_x_financial numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_cp_91d_rate_x_construction numeric(12, 6);
+alter table stock_feature_daily add column if not exists kr_cp_91d_rate_x_high_debt numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_high_yield_spread numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+alter table stock_feature_daily add column if not exists us_10y_real_yield numeric(12, 6);
 alter table stock_feature_daily add column if not exists brent_return_5d numeric(12, 6);
 alter table stock_feature_daily add column if not exists nasdaq_return_1d numeric(12, 6);
 alter table stock_feature_daily add column if not exists sox_return_1d numeric(12, 6);
@@ -1121,6 +1238,7 @@ create table if not exists stock_target_daily (
     market varchar(10) not null,
     sector_code varchar(20),
     sector_name varchar(100),
+    stock_return_1d_fwd numeric(12, 6),
     stock_return_5d_fwd numeric(12, 6),
     sector_return_5d_fwd numeric(12, 6),
     stock_excess_return_5d_fwd numeric(12, 6),
@@ -1128,6 +1246,8 @@ create table if not exists stock_target_daily (
     created_at timestamp not null default current_timestamp,
     primary key (trade_date, ticker)
 );
+
+alter table stock_target_daily add column if not exists stock_return_1d_fwd numeric(12, 6);
 
 create table if not exists model_registry (
     model_version varchar(80) primary key,
@@ -1158,6 +1278,7 @@ create table if not exists sector_prediction_daily (
     sector_name varchar(100) not null,
     model_version varchar(80) not null,
     probability numeric(12, 6) not null,
+    expected_return numeric(12, 6),
     score numeric(12, 6) not null,
     rank integer not null,
     created_at timestamp not null default current_timestamp,
@@ -1173,6 +1294,7 @@ create table if not exists stock_prediction_daily (
     sector_name varchar(100),
     model_version varchar(80) not null,
     probability numeric(12, 6) not null,
+    expected_return numeric(12, 6),
     score numeric(12, 6) not null,
     rank integer not null,
     strategy_type varchar(20),
@@ -1195,6 +1317,8 @@ alter table stock_prediction_daily add column if not exists financial_reason_sum
 alter table stock_prediction_daily add column if not exists strategy_type varchar(20);
 alter table stock_prediction_daily add column if not exists strategy_rank integer;
 alter table stock_prediction_daily add column if not exists strategy_reason text;
+alter table sector_prediction_daily add column if not exists expected_return numeric(12, 6);
+alter table stock_prediction_daily add column if not exists expected_return numeric(12, 6);
 alter table stock_financial_asof_daily add column if not exists financial_reason_summary text;
 
 create table if not exists prediction_evaluation_daily (
@@ -1203,6 +1327,7 @@ create table if not exists prediction_evaluation_daily (
     entity_key varchar(40) not null,
     model_version varchar(80) not null,
     predicted_probability numeric(12, 6) not null,
+    actual_return_1d numeric(12, 6),
     actual_return_5d numeric(12, 6),
     actual_excess_return_5d numeric(12, 6),
     hit_flag smallint,
@@ -1211,6 +1336,8 @@ create table if not exists prediction_evaluation_daily (
     constraint fk_prediction_evaluation_daily_model_version
         foreign key (model_version) references model_registry (model_version)
 );
+
+alter table prediction_evaluation_daily add column if not exists actual_return_1d numeric(12, 6);
 
 create table if not exists model_adjustment_log (
     adjustment_id varchar(80) primary key,
@@ -1247,9 +1374,105 @@ create table if not exists batch_step_log (
         foreign key (run_id) references batch_run_log (run_id)
 );
 
+create table if not exists economic_news_article (
+    article_id bigserial primary key,
+    source_name varchar(120) not null,
+    source_url text not null unique,
+    title text not null,
+    published_at timestamp,
+    content_excerpt text,
+    language_code varchar(10),
+    collected_at timestamp not null default current_timestamp
+);
+
+alter table economic_news_article add column if not exists title_fingerprint varchar(64);
+
+create table if not exists economic_news_topic (
+    topic_id bigserial primary key,
+    topic_date date not null,
+    topic_key varchar(120) not null,
+    title text not null,
+    summary text not null,
+    event_stage varchar(30) not null default 'developing',
+    source_count integer not null default 0,
+    llm_model varchar(120),
+    confidence numeric(6, 4),
+    importance numeric(6, 4),
+    market_bias varchar(20) not null default 'neutral',
+    created_at timestamp not null default current_timestamp,
+    unique (topic_date, topic_key)
+);
+
+alter table economic_news_topic add column if not exists importance numeric(6, 4);
+alter table economic_news_topic add column if not exists market_bias varchar(20) not null default 'neutral';
+alter table economic_news_topic add column if not exists title_ko text;
+alter table economic_news_topic add column if not exists summary_ko text;
+
+create table if not exists economic_news_topic_article (
+    topic_id bigint not null references economic_news_topic(topic_id) on delete cascade,
+    article_id bigint not null references economic_news_article(article_id) on delete cascade,
+    primary key (topic_id, article_id)
+);
+
+create table if not exists economic_news_factor_impact (
+    topic_id bigint not null references economic_news_topic(topic_id) on delete cascade,
+    factor_key varchar(100) not null,
+    direction varchar(20) not null,
+    expected_start_days integer not null default 0,
+    expected_peak_days integer,
+    expected_duration_days integer,
+    trigger_condition text,
+    rationale text not null,
+    confidence numeric(6, 4),
+    primary key (topic_id, factor_key)
+);
+
+create table if not exists economic_news_stock_attention (
+    topic_id bigint not null references economic_news_topic(topic_id) on delete cascade,
+    ticker varchar(12) not null references stock_master(ticker),
+    attention_type varchar(30) not null,
+    relevance_score numeric(6, 4),
+    impact_direction varchar(20) not null default 'neutral',
+    impact_strength numeric(6, 4),
+    rationale text not null,
+    primary key (topic_id, ticker, attention_type)
+);
+
+alter table economic_news_stock_attention add column if not exists impact_direction varchar(20) not null default 'neutral';
+alter table economic_news_stock_attention add column if not exists impact_strength numeric(6, 4);
+
+-- Daily, point-in-time news signals. These are kept separate from raw articles so
+-- model inputs can be rebuilt without rereading RSS feeds or LLM responses.
+create table if not exists news_market_signal_daily (
+    trade_date date primary key,
+    topic_count integer not null default 0,
+    news_intensity numeric(12, 6) not null default 0,
+    market_bias_score numeric(12, 6) not null default 0,
+    semiconductor_signal numeric(12, 6) not null default 0,
+    china_signal numeric(12, 6) not null default 0,
+    oil_signal numeric(12, 6) not null default 0,
+    fx_signal numeric(12, 6) not null default 0,
+    rate_signal numeric(12, 6) not null default 0,
+    created_at timestamp not null default current_timestamp
+);
+
+create table if not exists stock_news_signal_daily (
+    trade_date date not null,
+    ticker varchar(12) not null references stock_master(ticker),
+    news_attention_score numeric(12, 6) not null default 0,
+    news_signal_score numeric(12, 6) not null default 0,
+    topic_count integer not null default 0,
+    created_at timestamp not null default current_timestamp,
+    primary key (trade_date, ticker)
+);
+
 
 create index if not exists idx_stock_industry_classification_current
     on stock_industry_classification (ticker, is_current);
+
+create unique index if not exists idx_economic_news_article_title_fingerprint
+    on economic_news_article (title_fingerprint)
+    where title_fingerprint is not null;
 
 create index if not exists idx_stock_industry_classification_sector
     on stock_industry_classification (sector_name, industry_name);
@@ -1316,6 +1539,9 @@ create index if not exists idx_market_daily_factors_trade_date
 create index if not exists idx_semiconductor_external_factor_key_date
     on semiconductor_external_factor_daily (factor_key, trade_date desc);
 
+create index if not exists idx_semiconductor_ai_capex_event_announcement
+    on semiconductor_ai_capex_event (announcement_date desc, company);
+
 create index if not exists idx_macro_indicator_daily_category_date
     on macro_indicator_daily (category, trade_date, indicator_key);
 
@@ -1349,11 +1575,62 @@ create index if not exists idx_stock_target_daily_trade_date
 create index if not exists idx_model_registry_model_type_status
     on model_registry (model_type, status, created_at desc);
 
+create table if not exists naver_industry_factor_requirement (
+    naver_sector varchar(120) not null,
+    profile_key varchar(80) not null,
+    mapping_status varchar(24) not null default 'mapped',
+    factor_key varchar(100) not null,
+    factor_name varchar(200) not null,
+    unit varchar(40),
+    cadence varchar(40) not null,
+    collection_status varchar(24) not null,
+    source_provider varchar(160) not null,
+    source_url text,
+    source_table varchar(80),
+    source_field varchar(100),
+    rationale text,
+    updated_at timestamp not null default current_timestamp,
+    primary key (naver_sector, factor_key)
+);
+
+alter table naver_industry_factor_requirement add column if not exists source_table varchar(80);
+
+create table if not exists industry_factor_observation (
+    factor_key varchar(100) not null,
+    as_of_date date not null,
+    source_observed_date date,
+    value numeric(28, 10) not null,
+    unit varchar(40),
+    source_provider varchar(160) not null,
+    source_reference text,
+    collected_at timestamp not null default current_timestamp,
+    raw_payload jsonb not null default '{}'::jsonb,
+    primary key (factor_key, as_of_date, source_provider)
+);
+
+create index if not exists idx_industry_factor_observation_date
+    on industry_factor_observation (factor_key, as_of_date desc);
+
+create index if not exists idx_naver_industry_factor_requirement_profile
+    on naver_industry_factor_requirement (profile_key, collection_status, naver_sector);
+
 create index if not exists idx_sector_prediction_daily_prediction_date
     on sector_prediction_daily (prediction_date, rank);
 
 create index if not exists idx_stock_prediction_daily_prediction_date
     on stock_prediction_daily (prediction_date, rank);
+
+create index if not exists idx_stock_prediction_daily_model_date_ticker
+    on stock_prediction_daily (model_version, prediction_date, ticker);
+
+create index if not exists idx_economic_news_topic_date
+    on economic_news_topic (topic_date desc, created_at desc);
+
+create index if not exists idx_economic_news_factor_impact_factor
+    on economic_news_factor_impact (factor_key, topic_id);
+
+create index if not exists idx_economic_news_stock_attention_ticker
+    on economic_news_stock_attention (ticker, attention_type, topic_id);
 
 create index if not exists idx_prediction_evaluation_daily_prediction_date
     on prediction_evaluation_daily (prediction_date, entity_type, model_version);

@@ -57,6 +57,14 @@ async function ensureMacroTables(client) {
     alter table if exists market_daily_factors add column if not exists us_consumer_sentiment numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists us_industrial_production_yoy numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_base_rate numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_cp_91d_rate numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_cpi_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists kr_m2_yoy numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_high_yield_spread numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+    alter table if exists market_daily_factors add column if not exists us_10y_real_yield numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists kr_export_yoy numeric(12, 6);
     alter table if exists market_daily_factors add column if not exists kr_consumer_sentiment numeric(18, 6);
     alter table if exists market_daily_factors add column if not exists kr_leading_index_cycle numeric(18, 6);
@@ -246,6 +254,14 @@ async function ensureMacroTables(client) {
     alter table macro_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
     alter table macro_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
     alter table macro_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_base_rate numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_cp_91d_rate numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_cpi_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists kr_m2_yoy numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_high_yield_spread numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+    alter table macro_feature_daily add column if not exists us_10y_real_yield numeric(12, 6);
     alter table macro_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
     alter table macro_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
     alter table macro_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
@@ -317,7 +333,15 @@ const MARKET_FACTOR_INDICATOR_DEFINITIONS = [
   ["us_consumer_sentiment", "US Consumer Sentiment", "us_macro", "level"],
   ["us_industrial_production_yoy", "US Industrial Production YoY", "us_macro", "ratio"],
   ["us_retail_sales_yoy", "US Retail Sales YoY", "us_macro", "ratio"],
+  ["us_high_yield_spread", "US High Yield Spread", "us_macro", "percent"],
+  ["us_10y_breakeven_inflation", "US 10Y Breakeven Inflation", "us_macro", "percent"],
+  ["us_10y_real_yield", "US 10Y Real Yield", "us_macro", "percent"],
   ["kr_export_yoy", "Korea Export YoY", "kr_macro", "ratio"],
+  ["kr_base_rate", "Korea Base Rate", "kr_macro", "percent"],
+  ["kr_credit_spread_aa_minus_3y", "Korea AA- Credit Spread", "kr_macro", "percent"],
+  ["kr_cp_91d_rate", "Korea CP 91D Rate", "kr_macro", "percent"],
+  ["kr_cpi_yoy", "Korea CPI YoY", "kr_macro", "ratio"],
+  ["kr_m2_yoy", "Korea M2 YoY", "kr_macro", "ratio"],
   ["kr_consumer_sentiment", "Korea Consumer Sentiment", "kr_macro", "level"],
   ["kr_leading_index_cycle", "Korea Leading Index Cycle", "kr_macro", "level"],
   ["kr_unemployment_rate", "Korea Unemployment Rate", "kr_macro", "percent"],
@@ -349,6 +373,11 @@ export async function refreshMacroLayer(client) {
       usdkrw_return_1d,
       dxy_close,
       kr_3y_yield,
+      kr_base_rate,
+      kr_credit_spread_aa_minus_3y,
+      kr_cp_91d_rate,
+      kr_cpi_yoy,
+      kr_m2_yoy,
       kr_10y_yield,
       kr_term_spread_10y_3y,
       us_2y_yield,
@@ -404,7 +433,15 @@ export async function refreshMacroLayer(client) {
       us_consumer_sentiment,
       us_industrial_production_yoy,
       us_retail_sales_yoy,
+      us_high_yield_spread,
+      us_10y_breakeven_inflation,
+      us_10y_real_yield,
       kr_export_yoy,
+      kr_base_rate,
+      kr_credit_spread_aa_minus_3y,
+      kr_cp_91d_rate,
+      kr_cpi_yoy,
+      kr_m2_yoy,
       kr_consumer_sentiment,
       kr_leading_index_cycle,
       kr_unemployment_rate,
@@ -633,7 +670,15 @@ export async function refreshMacroLayer(client) {
       us_consumer_sentiment,
       us_industrial_production_yoy,
       us_retail_sales_yoy,
+      us_high_yield_spread,
+      us_10y_breakeven_inflation,
+      us_10y_real_yield,
       kr_export_yoy,
+      kr_base_rate,
+      kr_credit_spread_aa_minus_3y,
+      kr_cp_91d_rate,
+      kr_cpi_yoy,
+      kr_m2_yoy,
       kr_consumer_sentiment,
       kr_leading_index_cycle,
       kr_unemployment_rate,
@@ -734,14 +779,14 @@ export async function refreshMacroLayer(client) {
       semiconductor_peer_avg_return_1d,
       case
         when semiconductor_peer_avg_return_1d_lag2 is null then null
-        else exp(sum(ln(1 + coalesce(semiconductor_peer_avg_return_1d, 0))) over (
+        else exp(sum(ln(1 + case when coalesce(semiconductor_peer_avg_return_1d, 0) > -1 then coalesce(semiconductor_peer_avg_return_1d, 0) else null end)) over (
           order by trade_date
           rows between 2 preceding and current row
         )) - 1
       end as semiconductor_peer_avg_return_3d,
       case
         when semiconductor_peer_avg_return_1d_lag4 is null then null
-        else exp(sum(ln(1 + coalesce(semiconductor_peer_avg_return_1d, 0))) over (
+        else exp(sum(ln(1 + case when coalesce(semiconductor_peer_avg_return_1d, 0) > -1 then coalesce(semiconductor_peer_avg_return_1d, 0) else null end)) over (
           order by trade_date
           rows between 4 preceding and current row
         )) - 1
@@ -772,7 +817,15 @@ export async function refreshMacroLayer(client) {
       us_consumer_sentiment,
       us_industrial_production_yoy,
       us_retail_sales_yoy,
+      us_high_yield_spread,
+      us_10y_breakeven_inflation,
+      us_10y_real_yield,
       kr_export_yoy,
+      kr_base_rate,
+      kr_credit_spread_aa_minus_3y,
+      kr_cp_91d_rate,
+      kr_cpi_yoy,
+      kr_m2_yoy,
       kr_consumer_sentiment,
       kr_leading_index_cycle,
       kr_unemployment_rate,

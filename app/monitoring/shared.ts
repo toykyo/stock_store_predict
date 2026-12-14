@@ -3,6 +3,7 @@ export type ActiveModel = {
   modelType: string;
   trainedFrom: string | null;
   trainedTo: string | null;
+  latestPredictionDate: string | null;
   createdAt: string;
   algorithm: string;
   featureCount: number;
@@ -52,6 +53,8 @@ export type TopStockPrediction = {
   sectorName: string | null;
   industryName: string | null;
   probability: number;
+  oneDayProbability: number | null;
+  oneDayRank: number | null;
   rank: number;
   strategyType: string | null;
   strategyRank: number | null;
@@ -98,18 +101,23 @@ export type PerformanceRow = {
   hitRatio: number;
   avgExcessReturn: number | null;
   avgProbability: number | null;
+  cumulativeHitRatio: number;
+  cumulativeStrategyReturn: number | null;
+  evaluatedDays: number;
 };
 
 export type PredictionHistoryRow = {
   predictionDate: string | null;
-  entityType: "sector" | "stock";
+  entityType: "sector" | "stock" | "stock_1d";
+  horizonDays: 1 | 5;
   entityKey: string;
   displayName: string;
   sectorName: string | null;
   modelVersion: string;
   predictedRank: number;
   predictedProbability: number;
-  actualExcessReturn5d: number | null;
+  expectedReturn: number | null;
+  actualReturn: number | null;
   hitFlag: number | null;
   evaluated: boolean;
 };
@@ -149,6 +157,7 @@ export type PredictionSectorDiagnosticsRow = {
 export type PredictionHistoryDetail = {
   activeSectorModelVersion: string | null;
   activeStockModelVersion: string | null;
+  activeStockOneDayModelVersion: string | null;
   sectorSeries: PredictionHistorySeriesPoint[];
   stockSeries: PredictionHistorySeriesPoint[];
   rows: PredictionHistoryRow[];
@@ -228,6 +237,120 @@ export type MacroTrendDetail = {
   latestBrentClose: number | null;
   latestBrentReturn5d: number | null;
   history: MacroTrendPoint[];
+};
+
+export type MarketFactorPoint = {
+  tradeDate: string;
+  kospiClose: number | null;
+  kosdaqClose: number | null;
+  usdkrwClose: number | null;
+  dxyClose: number | null;
+  kr3yYield: number | null;
+  kr10yYield: number | null;
+  krBaseRate: number | null;
+  us2yYield: number | null;
+  us10yYield: number | null;
+  wtiClose: number | null;
+  brentClose: number | null;
+  goldClose: number | null;
+  copperClose: number | null;
+  chinaProxyClose: number | null;
+  chinaUsdcnyClose: number | null;
+  scfiClose: number | null;
+  vixClose: number | null;
+  usHighYieldSpread: number | null;
+  usBreakevenInflation: number | null;
+  usRealYield: number | null;
+  krCreditSpread: number | null;
+  krCp91dRate: number | null;
+  krExportYoy: number | null;
+  krConsumerSentiment: number | null;
+  krLeadingIndex: number | null;
+  krUnemploymentRate: number | null;
+  krManufacturingBsi: number | null;
+  usFedFundsRate: number | null;
+  usCpiYoy: number | null;
+  usUnemploymentRate: number | null;
+  usConsumerSentiment: number | null;
+};
+
+export type MarketFactorExplorer = {
+  latestTradeDate: string | null;
+  history: MarketFactorPoint[];
+};
+
+export type BatchRunStatus = {
+  runId: string;
+  mode: string;
+  tradeDate: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  status: string;
+  stepCount: number;
+  notes: string | null;
+  steps: Array<{ name: string; status: string; startedAt: string | null; finishedAt: string | null; notes: string | null }>;
+};
+
+export type DataSourceStatus = {
+  label: string;
+  latestDate: string | null;
+  rowCount: number;
+};
+
+export type OperationsStatus = {
+  models: ActiveModel[];
+  runs: BatchRunStatus[];
+  sources: DataSourceStatus[];
+
+  modelExecutionEnabled: boolean;
+};
+
+export type NewsImpact = {
+  factorKey: string;
+  direction: string;
+  expectedStartDays: number;
+  expectedPeakDays: number | null;
+  expectedDurationDays: number | null;
+  triggerCondition: string | null;
+  rationale: string;
+  confidence: number | null;
+};
+
+export type NewsTopic = {
+  topicId: number;
+  topicDate: string | null;
+  title: string;
+  summary: string;
+  titleKo: string | null;
+  summaryKo: string | null;
+  eventStage: string;
+  sourceCount: number;
+  confidence: number | null;
+  sourceLinks: Array<{ sourceName: string; sourceUrl: string }>;
+  impacts: NewsImpact[];
+};
+
+export type NewsStockRelation = {
+  topicId: number;
+  topicTitle: string;
+  ticker: string;
+  name: string;
+  attentionType: string;
+  relevanceScore: number | null;
+  impactDirection: string;
+  impactStrength: number | null;
+  rationale: string;
+  predictionRank: number | null;
+  predictionProbability: number | null;
+};
+
+export type NewsIntelligenceBriefing = {
+  enabled: boolean;
+  selectedDate: string | null;
+  availableDates: string[];
+  topics: NewsTopic[];
+  predictedStocks: NewsStockRelation[];
+  watchlistStocks: NewsStockRelation[];
 };
 
 export type SemiconductorExternalFactorStatusRow = {
@@ -444,17 +567,5 @@ export function formatFinancialRiskScore(value: number | null | undefined) {
 }
 
 export function formatFinancialReasonSummary(value: string | null | undefined) {
-  if (!value) {
-    return null;
-  }
-
-  return String(value)
-    .replace("二쇱슂 ?щТ 寃쎄퀬 ?놁쓬", "주요 재무 경고 없음")
-    .replace("?댁옄蹂댁긽諛곗쑉 遺議?", "이자보상배율 부족")
-    .replace("遺梨꾨퉬???믪쓬", "부채비율 높음")
-    .replace("?좊룞鍮꾩쑉 ??쓬", "유동비율 낮음")
-    .replace("?뱀쥖鍮꾩쑉 ??쓬", "당좌비율 낮음")
-    .replace("?꾩쟻 ?댁씡?щ젰 痍⑥빟", "누적 이익여력 취약")
-    .replace("?곸뾽二쇨린 ?κ린", "영업주기 장기")
-    .replace("?섏씡??異붽? ?뺤씤 ?꾩슂", "수익성 추가 확인 필요");
+  return value || null;
 }

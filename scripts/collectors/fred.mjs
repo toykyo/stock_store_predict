@@ -141,9 +141,13 @@ export async function collectFredFactors(tradeDate) {
   const usConsumerSentiment = await fetchFredSeriesSafe("umcsent", getEnv("FRED_US_CONSUMER_SENTIMENT_SERIES_ID", "UMCSENT"), tradeDate, failures);
   const usIndustrialProduction = await fetchFredYoYSeriesSafe("indpro", getEnv("FRED_US_INDUSTRIAL_PRODUCTION_SERIES_ID", "INDPRO"), tradeDate, failures);
   const usRetailSales = await fetchFredYoYSeriesSafe("rsafs", getEnv("FRED_US_RETAIL_SALES_SERIES_ID", "RSAFS"), tradeDate, failures);
+  const usHighYieldSpread = await fetchFredSeriesSafe("ushyspread", getEnv("FRED_US_HIGH_YIELD_SPREAD_SERIES_ID", "BAMLH0A0HYM2"), tradeDate, failures);
+  const usBreakevenInflation = await fetchFredSeriesSafe("usbreakeven", getEnv("FRED_US_10Y_BREAKEVEN_INFLATION_SERIES_ID", "T10YIE"), tradeDate, failures);
+  const usReal10yYield = await fetchFredSeriesSafe("usreal10y", getEnv("FRED_US_10Y_REAL_YIELD_SERIES_ID", "DFII10"), tradeDate, failures);
   const hasData =
     us10 || us2 || wti || brent || sp500 || nasdaq || sox || vix || dxy || copper ||
-    fedFunds || fedBalanceSheet || usCpi || usCoreCpi || usUnemployment || usConsumerSentiment || usIndustrialProduction || usRetailSales;
+    fedFunds || fedBalanceSheet || usCpi || usCoreCpi || usUnemployment || usConsumerSentiment || usIndustrialProduction || usRetailSales ||
+    usHighYieldSpread || usBreakevenInflation || usReal10yYield;
   const detail = failures.length > 0
     ? `FRED factors collected with partial failures. ${failures.join(" | ")}`
     : "FRED factors collected.";
@@ -175,6 +179,9 @@ export async function collectFredFactors(tradeDate) {
       us_consumer_sentiment: usConsumerSentiment?.current,
       us_industrial_production_yoy: usIndustrialProduction?.yoy ?? undefined,
       us_retail_sales_yoy: usRetailSales?.yoy ?? undefined,
+      us_high_yield_spread: usHighYieldSpread ? asDecimalPercent(usHighYieldSpread.current) : undefined,
+      us_10y_breakeven_inflation: usBreakevenInflation ? asDecimalPercent(usBreakevenInflation.current) : undefined,
+      us_10y_real_yield: usReal10yYield ? asDecimalPercent(usReal10yYield.current) : undefined,
       collected_at: new Date().toISOString(),
     },
   };

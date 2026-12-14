@@ -583,6 +583,113 @@ function parseTsmcMonthlyRevenueHtml(html, source) {
   return enrichFoundryRows(rows);
 }
 
+function parseTaiwanRocMonth(value) {
+  const text = String(value ?? "").trim();
+  const matched = text.match(/^(\d{3})\/?(\d{1,2})$/);
+  if (!matched) {
+    return null;
+  }
+
+  const year = Number(matched[1]) + 1911;
+  const month = Number(matched[2]);
+  if (!Number.isFinite(year) || month < 1 || month > 12) {
+    return null;
+  }
+
+  return endOfMonthDate(year, month - 1);
+}
+
+function nextWeekdayDate(date) {
+  while (date.getUTCDay() === 0 || date.getUTCDay() === 6) {
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function getMonthlyRevenueAvailabilityDate(periodEnd) {
+  const [yearText, monthText] = periodEnd.split("-");
+  const releaseDeadline = new Date(Date.UTC(Number(yearText), Number(monthText), 11));
+  return nextWeekdayDate(releaseDeadline);
+}
+
+function parseTsmcMonthlyRevenueRecord(row, source) {
+  const periodEnd = parseTaiwanRocMonth(row["資料年月"]);
+  const revenueThousands = toNumber(row["營業收入-當月營收"]);
+  const yoyPercent = toNumber(row["營業收入-去年同月增減(%)"]);
+  const momPercent = toNumber(row["營業收入-上月比較增減(%)"]);
+  if (!periodEnd || revenueThousands === null || yoyPercent === null || momPercent === null) {
+    throw new Error("TWSE monthly revenue response is missing TSMC date, revenue, MoM, or YoY.");
+  }
+
+  return {
+    // Monthly revenue must be released by the 10th of the following month.
+    // Use the next weekday after that deadline to keep historical features point-in-time safe.
+    trade_date: getMonthlyRevenueAvailabilityDate(periodEnd),
+    period_end: periodEnd,
+    tsmc_revenue_value: revenueThousands / 1000,
+    tsmc_revenue_mom: momPercent / 100,
+    tsmc_revenue_yoy: yoyPercent / 100,
+    series_id: `TWSE-2330-${periodEnd.slice(0, 7)}`,
+    note: `source=TWSE monthly revenue; company=2330; period_end=${periodEnd}; availability=release_deadline_plus_next_weekday; unit=twd_thousand_converted_to_twd_mn; url=${source}`,
+  };
+}
+
+function parseTwseTsmcMonthlyRevenueRows(payload, source) {
+  const sourceRows = getNestedRows(payload);
+  const row = sourceRows.find((item) => String(item?.["公司代號"] ?? "").trim() === "2330");
+  if (!row) {
+    throw new Error("TWSE monthly revenue response does not contain TSMC (2330).");
+  }
+
+  return enrichFoundryRows([parseTsmcMonthlyRevenueRecord(row, source)]);
+}
+
+function monthStartsBetween(fromDate, toDate) {
+  const from = new Date(`${normalizeDate(fromDate).slice(0, 7)}-01T00:00:00Z`);
+  const to = new Date(`${normalizeDate(toDate).slice(0, 7)}-01T00:00:00Z`);
+  const dates = [];
+  while (from <= to) {
+    dates.push(new Date(from));
+    from.setUTCMonth(from.getUTCMonth() + 1);
+  }
+  return dates;
+}
+
+export async function collectTsmcMonthlyRevenueHistory(fromDate, toDate) {
+  const rows = [];
+  const failedMonths = [];
+
+  for (const monthStart of monthStartsBetween(fromDate, toDate)) {
+    const rocYear = monthStart.getUTCFullYear() - 1911;
+    const month = monthStart.getUTCMonth() + 1;
+    const url = `https://doc.twse.com.tw/nas/t21/sii/t21sc03_${rocYear}_${month}.csv`;
+    try {
+      const text = await fetchText(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+      const sourceRow = parseCsv(text).find((row) => String(row["公司代號"] ?? "").trim() === "2330");
+      if (!sourceRow) {
+        failedMonths.push(`${rocYear}-${String(month).padStart(2, "0")}:missing_tsmc`);
+        continue;
+      }
+      rows.push(parseTsmcMonthlyRevenueRecord(sourceRow, url));
+    } catch (error) {
+      failedMonths.push(`${rocYear}-${String(month).padStart(2, "0")}:${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  const loaded = {
+    source: "https://doc.twse.com.tw/nas/t21/sii/t21sc03_{roc_year}_{month}_0.csv",
+    sourceMode: "twse_mops_historical_csv",
+  };
+  const normalizedRows = enrichFoundryRows(rows);
+  return {
+    collector: "collectTsmcMonthlyRevenueHistory",
+    status: failedMonths.length === 0 ? "completed" : rows.length > 0 ? "warning" : "failed",
+    detail: `Loaded ${normalizedRows.length} TSMC monthly revenue history row(s). failed_months=${failedMonths.length}`,
+    rows: mapFoundryProxyFactorRows(normalizedRows, loaded),
+    failedMonths,
+  };
+}
+
 function parseTsmcMonthlyRevenueXlsxRows(rawRows, source) {
   const normalizedRows = rawRows.map((row) =>
     Object.fromEntries(Object.entries(row).map(([key, value]) => [normalizeHeaderKey(key), value])),
@@ -816,7 +923,9 @@ function chooseBestFiscalPeriodRow(rows, fp) {
         return durationDelta;
       }
 
-      const filedCompare = String(right.filed ?? "").localeCompare(String(left.filed ?? ""));
+      // The first filing is the information set that was actually available to the market.
+      // Later filings can repeat or restate the same period and must not leak into backtests.
+      const filedCompare = String(left.filed ?? "").localeCompare(String(right.filed ?? ""));
       if (filedCompare !== 0) {
         return filedCompare;
       }
@@ -963,8 +1072,16 @@ function extractQuarterlyCapexRowsFromFacts(company, conceptName, factRows) {
   return [...selectedByEnd.values()]
     .sort((left, right) => left.end.localeCompare(right.end))
     .map((row) => ({
-      trade_date: row.end,
+      // SEC Companyfacts is a current snapshot. Use the filing date rather than
+      // the accounting-period end so historic model inputs remain point-in-time.
+      trade_date: row.filed,
+      period_end: row.end,
+      announcement_date: row.filed,
       company: row.company,
+      concept_name: row.concept,
+      form: row.form,
+      fiscal_year: row.fy,
+      fiscal_period: row.fp,
       capex_value: row.quarter_value,
       note: `source=sec_companyfacts concept=${row.concept}${row.derived ? " derived_from_cumulative=true" : ""}${row.form ? ` form=${row.form}` : ""}${row.fy ? ` fy=${row.fy}` : ""}${row.fp ? ` fp=${row.fp}` : ""}`,
     }));
@@ -1023,6 +1140,18 @@ async function loadAiCapexRowsFromSec() {
   const aggregatedRows = aggregateAiCapexCompanyRows(allRows);
   return {
     rows: normalizeExternalRows(aggregatedRows),
+    eventRows: allRows.map((row) => ({
+      company: row.company,
+      concept_name: row.concept_name,
+      fiscal_year: row.fiscal_year,
+      fiscal_period: row.fiscal_period,
+      form: row.form,
+      period_end: row.period_end,
+      announcement_date: row.announcement_date,
+      capex_value: row.capex_value,
+      source_url: `${baseUrl}/api/xbrl/companyfacts/CIK${companies.find((company) => company.company === row.company)?.cik ?? "##########"}.json`,
+      note: row.note,
+    })),
     source: `${baseUrl}/api/xbrl/companyfacts/CIK##########.json`,
     sourceMode: "sec_companyfacts_rollup",
     state: "completed",
@@ -1040,21 +1169,23 @@ function aggregateAiCapexCompanyRows(rows) {
   const grouped = new Map();
 
   for (const row of rows) {
-    const tradeDate = toQuarterBucketDate(getValueByAliases(row, ["trade_date", "date", "quarter_end", "period_end"]));
+    const periodEnd = toQuarterBucketDate(getValueByAliases(row, ["period_end", "quarter_end", "trade_date", "date"]));
+    const announcementDate = normalizeDate(getValueByAliases(row, ["announcement_date", "filed", "trade_date", "date"]));
     const company = String(getValueByAliases(row, ["company", "company_code", "ticker", "issuer"]) ?? "").trim();
     const capexValue = toNumber(getValueByAliases(row, ["capex_value", "value", "ai_capex_value"]));
     const note = getValueByAliases(row, ["note", "memo", "source_note"]);
 
-    if (!tradeDate || !company || capexValue === null) {
+    if (!periodEnd || !announcementDate || !company || capexValue === null) {
       continue;
     }
 
-    const key = tradeDate;
+    const key = periodEnd;
     if (!grouped.has(key)) {
       grouped.set(key, {
-        trade_date: tradeDate,
+        period_end: periodEnd,
+        announcement_dates: [],
         ai_capex_value: 0,
-        source_series_id: tradeDate,
+        source_series_id: periodEnd,
         noteParts: [],
         companies: new Set(),
       });
@@ -1063,13 +1194,14 @@ function aggregateAiCapexCompanyRows(rows) {
     const bucket = grouped.get(key);
     bucket.ai_capex_value += capexValue;
     bucket.companies.add(company);
+    bucket.announcement_dates.push(announcementDate);
     if (note) {
       bucket.noteParts.push(String(note).trim());
     }
   }
 
   const aggregated = [...grouped.values()]
-    .sort((left, right) => left.trade_date.localeCompare(right.trade_date))
+    .sort((left, right) => left.period_end.localeCompare(right.period_end))
     .map((row) => ({
       ...row,
       company_count: row.companies.size,
@@ -1088,12 +1220,14 @@ function aggregateAiCapexCompanyRows(rows) {
         : null;
 
       return {
-        trade_date: row.trade_date,
+        // The rollup is usable only after every required company has filed.
+        trade_date: [...row.announcement_dates].sort().at(-1),
+        period_end: row.period_end,
         ai_capex_value: row.ai_capex_value,
         ai_capex_qoq: qoq,
         ai_capex_yoy: yoy,
         ai_capex_regime_score: computeAiCapexRegimeScore(yoy, qoq),
-        series_id: row.source_series_id,
+        series_id: `${row.period_end}@${[...row.announcement_dates].sort().at(-1)}`,
         note: `company_count=${row.company_count}; companies=${row.company_list.join(",")}; required_companies=${requiredCompanies.join(",")}${row.noteParts.length > 0 ? ` | ${row.noteParts.join(" | ")}` : ""}`,
       };
     });
@@ -1392,6 +1526,27 @@ async function loadExternalRows(prefix) {
       };
     }
 
+    if (sourceMode === "twse_openapi_monthly_revenue") {
+      const url = getExternalSourceUrl(prefix) || "https://openapi.twse.com.tw/v1/opendata/t187ap05_L";
+      const payload = await fetchJson(url, {
+        headers: {
+          "Accept": "application/json",
+        },
+      });
+      const rows = prefix === "SEMICONDUCTOR_FOUNDRY_PROXY"
+        ? parseTwseTsmcMonthlyRevenueRows(payload, url)
+        : [];
+
+      return {
+        rows: normalizeExternalRows(rows),
+        source: url,
+        sourceMode,
+        state: "completed",
+        detail: `Loaded TSMC monthly revenue from TWSE OpenAPI. rows=${rows.length}`,
+        fallbackUsed: false,
+      };
+    }
+
     if (sourceMode === "http_csv" || sourceMode === "official_ir_csv_url") {
       const url = getExternalSourceUrl(prefix);
       if (!url) {
@@ -1517,6 +1672,7 @@ export async function collectSemiconductorAiCapexFactors(tradeDate) {
       source: null,
       row: null,
       rows: [],
+      eventRows: [],
     };
   }
 
@@ -1533,6 +1689,7 @@ export async function collectSemiconductorAiCapexFactors(tradeDate) {
       source: loaded.source,
       row: null,
       rows: mapAiCapexFactorRows(loaded.rows, loaded),
+      eventRows: loaded.eventRows ?? [],
     };
   }
 
@@ -1559,6 +1716,7 @@ export async function collectSemiconductorAiCapexFactors(tradeDate) {
       collected_at: new Date().toISOString(),
     },
     rows: factorRows,
+    eventRows: loaded.eventRows ?? [],
   };
 }
 

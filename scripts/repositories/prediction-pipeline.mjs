@@ -1,3 +1,248 @@
+import { attachModelIndustries } from "./model-industries.mjs";
+import {ensureNaverClassificationFallback} from "./classification-fallback.mjs";
+import {SECTOR_KOSIS_PROXY_CODES,kosisProxyFactorKey} from "../config/industry-kosis-proxy-registry.mjs";
+import {SECTOR_CUSTOMS_EXPORT_CODES,customsExportFactorKey} from "../config/industry-customs-export-registry.mjs";
+import { RELEASE_INDICATORS } from "../lib/macro-release-signals.mjs";
+
+export const MACRO_RELEASE_FEATURE_NAMES = RELEASE_INDICATORS.flatMap(({ key }) => [
+  `event_${key}_surprise`,
+  `event_${key}_present`,
+]);
+
+// Use only observations available by the stock's trade date. The same join is
+// shared by training, live predictions, and historical prediction replay.
+const CHEMICAL_FACTOR_JOIN_SQL = `
+  left join lateral (
+    select
+      case when m.naver_sector = '화학' then (
+        select observation.value
+        from industry_factor_observation observation
+        where observation.factor_key = 'wti_naphtha_spread'
+          and observation.source_provider = 'KNOC Opinet'
+          and observation.as_of_date between f.trade_date - 5 and f.trade_date
+          and observation.source_observed_date <= f.trade_date
+        order by observation.as_of_date desc
+        limit 1
+      ) end as wti_naphtha_spread,
+      case when m.naver_sector = '화학' then (
+        select observation.value
+        from industry_factor_observation observation
+        where observation.factor_key = 'naphtha_dubai_spread'
+          and observation.source_provider = 'KNOC Opinet'
+          and observation.as_of_date between f.trade_date - 5 and f.trade_date
+          and observation.source_observed_date <= f.trade_date
+        order by observation.as_of_date desc
+        limit 1
+      ) end as naphtha_dubai_spread
+  ) chemical on true
+`;
+
+// KOSIS monthly furniture sales are available to models from the second
+// following month. The YoY ratio removes the large seasonal level effect.
+const FURNITURE_SALES_YOY_SQL = `case when m.naver_sector = '가구' then (
+  select current_sales.sales_million_krw / prior_sales.sales_million_krw - 1
+    from kosis_furniture_retail_sales_monthly current_sales
+    join kosis_furniture_retail_sales_monthly prior_sales
+      on prior_sales.month = (current_sales.month - interval '12 months')::date
+   where current_sales.month <= (date_trunc('month', f.trade_date) - interval '2 months')::date
+     and prior_sales.sales_million_krw > 0
+   order by current_sales.month desc
+   limit 1
+) end as furniture_retail_sales_yoy`;
+
+const furnitureContextYoYSql = (seriesKey, featureName) => `case when m.naver_sector ${seriesKey==='housing_completions'?"in ('가구','건설','부동산')":"= '가구'"} then (
+  select current_value.value / prior_value.value - 1
+    from kosis_furniture_context_monthly current_value
+    join kosis_furniture_context_monthly prior_value
+      on prior_value.series_key = current_value.series_key
+     and prior_value.month = (current_value.month - interval '12 months')::date
+   where current_value.series_key = '${seriesKey}'
+     and current_value.month <= (date_trunc('month', f.trade_date) - interval '2 months')::date
+     and prior_value.value > 0
+   order by current_value.month desc
+   limit 1
+) end as ${featureName}`;
+const FURNITURE_CONTEXT_YOY_SQL = [
+  furnitureContextYoYSql('furniture_online_sales', 'furniture_online_sales_yoy'),
+  furnitureContextYoYSql('housing_completions', 'housing_completions_yoy'),
+].join(',\n      ');
+
+const MACHINERY_PRODUCTION_YOY_SQL = `case when m.naver_sector = '기계' then (
+  select current_value.index_value / prior_value.index_value - 1
+    from kosis_machinery_production_monthly current_value
+    join kosis_machinery_production_monthly prior_value
+      on prior_value.month = (current_value.month - interval '12 months')::date
+   where current_value.month <= (date_trunc('month', f.trade_date) - interval '2 months')::date
+     and prior_value.index_value > 0
+   order by current_value.month desc
+   limit 1
+) end as machinery_production_yoy`;
+
+const MACHINERY_EXPORTS_YOY_SQL = `case when m.naver_sector = '기계' then (
+  select current_value.export_usd / prior_value.export_usd - 1
+    from kosis_machinery_exports_monthly current_value
+    join kosis_machinery_exports_monthly prior_value
+      on prior_value.month = (current_value.month - interval '12 months')::date
+   where current_value.month <= (date_trunc('month', f.trade_date) - interval '2 months')::date
+     and prior_value.export_usd > 0
+   order by current_value.month desc
+   limit 1
+) end as machinery_exports_yoy`;
+
+const machineryDemandYoYSql=(seriesKey,featureName)=>`case when m.naver_sector = '기계' then (
+  select current_value.value / prior_value.value - 1
+    from kosis_machinery_demand_monthly current_value
+    join kosis_machinery_demand_monthly prior_value
+      on prior_value.series_key=current_value.series_key
+     and prior_value.month=(current_value.month-interval '12 months')::date
+   where current_value.series_key='${seriesKey}'
+     and current_value.month <= (date_trunc('month',f.trade_date)-interval '2 months')::date
+     and prior_value.value>0
+   order by current_value.month desc limit 1
+) end as ${featureName}`;
+const MACHINERY_DEMAND_SQL=[
+  machineryDemandYoYSql('machinery_domestic_orders','machinery_domestic_orders_yoy'),
+  machineryDemandYoYSql('machinery_equipment_investment','machinery_equipment_investment_yoy'),
+  machineryDemandYoYSql('machinery_shipments','machinery_shipments_yoy'),
+  `case when m.naver_sector='기계' then (
+    select inventory.value/nullif(shipments.value,0)
+      from kosis_machinery_demand_monthly inventory
+      join kosis_machinery_demand_monthly shipments
+        on shipments.month=inventory.month and shipments.series_key='machinery_shipments'
+     where inventory.series_key='machinery_inventory'
+       and inventory.month <= (date_trunc('month',f.trade_date)-interval '2 months')::date
+     order by inventory.month desc limit 1
+  ) end as machinery_inventory_to_shipments`,
+].join(',\n      ');
+
+const ELECTRICAL_INDICATORS_SQL = [
+  ['electrical_production_yoy', 'KOSIS'],
+  ['electrical_exports_yoy', 'KOSIS'],
+  ['electrical_shipments_yoy', 'KOSIS'],
+  ['electrical_inventory_yoy', 'KOSIS'],
+  ['electrical_inventory_to_shipments', 'KOSIS'],
+  ['electrical_hs8504_exports_yoy', 'Korea Customs Service'],
+  ['electrical_hs8535_8536_exports_yoy', 'Korea Customs Service'],
+  ['electrical_hs8544_exports_yoy', 'Korea Customs Service'],
+].map(([factor, provider]) => `case when m.naver_sector='전기장비' then (
+    select observation.value from industry_factor_observation observation
+     where observation.factor_key='${factor}' and observation.source_provider='${provider}'
+       and observation.as_of_date<=f.trade_date
+       and observation.as_of_date>=f.trade_date-interval '4 months'
+       and observation.source_observed_date<=f.trade_date
+     order by observation.as_of_date desc limit 1
+  ) end as ${factor}`).join(',\n      ');
+
+const TELECOM_INDICATORS_SQL = [
+  ['telecom_production_yoy', 'KOSIS'],
+  ['telecom_shipments_yoy', 'KOSIS'],
+  ['telecom_inventory_yoy', 'KOSIS'],
+  ['telecom_inventory_to_shipments', 'KOSIS'],
+  ['telecom_hs8517_exports_usd_yoy', 'Korea Customs Service'],
+  ['telecom_hs8517_exports_kg_yoy', 'Korea Customs Service'],
+].map(([factor, provider]) => `case when m.naver_sector='통신장비' then (
+    select observation.value from industry_factor_observation observation
+     where observation.factor_key='${factor}' and observation.source_provider='${provider}'
+       and observation.as_of_date<=f.trade_date
+       and observation.as_of_date>=f.trade_date-interval '4 months'
+       and observation.source_observed_date<=f.trade_date
+     order by observation.as_of_date desc limit 1
+  ) end as ${factor}`).join(',\n      ');
+
+const KOSIS_SECTOR_PROXY_SQL = [...new Set(Object.values(SECTOR_KOSIS_PROXY_CODES).flat())]
+  .map(code=>{
+    const factor=kosisProxyFactorKey(code);
+    const sectors=Object.entries(SECTOR_KOSIS_PROXY_CODES)
+      .filter(([,codes])=>codes.includes(code))
+      .map(([sector])=>`'${sector.replaceAll("'","''")}'`).join(',');
+    return `case when m.naver_sector in (${sectors}) then (
+      select observation.value from industry_factor_observation observation
+       where observation.factor_key='${factor}' and observation.source_provider='KOSIS'
+         and observation.as_of_date<=f.trade_date
+         and observation.as_of_date>=f.trade_date-interval '4 months'
+         and observation.source_observed_date<=f.trade_date
+       order by observation.as_of_date desc limit 1
+    ) end as ${factor}`;
+  }).join(',\n      ');
+
+const CUSTOMS_SECTOR_EXPORT_SQL = [...new Set(Object.values(SECTOR_CUSTOMS_EXPORT_CODES).flat())]
+  .map(code=>{
+    const factor=customsExportFactorKey(code);
+    const sectors=Object.entries(SECTOR_CUSTOMS_EXPORT_CODES)
+      .filter(([,codes])=>codes.includes(code))
+      .map(([sector])=>`'${sector.replaceAll("'","''")}'`).join(',');
+    return `case when m.naver_sector in (${sectors}) then (
+      select observation.value from industry_factor_observation observation
+       where observation.factor_key='${factor}' and observation.source_provider='Korea Customs Service'
+         and observation.as_of_date<=f.trade_date
+         and observation.as_of_date>=f.trade_date-interval '4 months'
+         and observation.source_observed_date<=f.trade_date
+       order by observation.as_of_date desc limit 1
+    ) end as ${factor}`;
+  }).join(',\n      ');
+
+const INDUSTRY_CATALOG_SQL = [
+  ['trading_activity','KRX',['증권']],
+  ['kr_term_spread_10y_3y','한국은행 ECOS',['증권','손해보험','은행','생명보험']],
+].map(([factor,provider,sectors])=>`case when m.naver_sector in (${sectors.map(s=>`'${s}'`).join(',')}) then (
+  select observation.value from industry_factor_observation observation
+   where observation.factor_key='${factor}' and observation.source_provider='${provider}'
+     and observation.as_of_date<=f.trade_date
+     and observation.as_of_date>=f.trade_date-interval '10 days'
+     and (observation.source_observed_date is null or observation.source_observed_date<=f.trade_date)
+   order by observation.as_of_date desc limit 1
+) end as ${factor}`).join(',\n      ');
+
+const SOFTWARE_INDICATORS_SQL = [
+  'software_development_yoy',
+  'software_it_services_yoy',
+  'software_information_services_yoy',
+  'software_development_yoy_momentum_3m',
+].map(factor => `case when m.naver_sector='소프트웨어'
+    or (m.naver_sector='IT서비스'
+      and '${factor}' in ('software_it_services_yoy','software_information_services_yoy')) then (
+    select observation.value from industry_factor_observation observation
+     where observation.factor_key='${factor}' and observation.source_provider='KOSIS'
+       and observation.as_of_date<=f.trade_date
+       and observation.as_of_date>=f.trade_date-interval '4 months'
+       and observation.source_observed_date<=f.trade_date
+     order by observation.as_of_date desc limit 1
+  ) end as ${factor}`).join(',\n      ');
+
+// 기타금융의 현재 산업군 모집단은 한 종목이다. 따라서 이 종목의 이전
+// 거래일 값이 산업군 모델의 previous complete-population date와 같다.
+const INDUSTRY_LAG_JOIN_SQL = `
+  left join lateral (
+    select previous.kr_3y_yield as kr_3y_yield_lag1,
+           previous.kr_credit_spread_aa_minus_3y as kr_credit_spread_aa_minus_3y_lag1
+    from stock_feature_daily previous
+    where previous.ticker = f.ticker
+      and previous.trade_date < f.trade_date
+      and m.naver_sector = '기타금융'
+    order by previous.trade_date desc
+    limit 1
+  ) industry_lag on true
+`;
+
+function attachMacroReleaseFeatures(rows) {
+  return rows.map((row) => {
+    const signals = row.macro_release_signals ?? {};
+    const result = { ...row };
+    for (const { key } of RELEASE_INDICATORS) {
+      const event = signals[key];
+      const surprise = event?.surprise;
+      // A zero surprise is meaningful; the paired presence flag distinguishes it from no release.
+      const age = Number(event?.ageTradingDays);
+      const decay = Number.isFinite(age) && age >= 0 ? 2 ** (-age / 5) : 0;
+      result[`event_${key}_surprise`] = surprise === null || surprise === undefined || !Number.isFinite(Number(surprise))
+        ? 0
+        : Number(surprise) * decay;
+      result[`event_${key}_present`] = event ? 1 : 0;
+    }
+    delete result.macro_release_signals;
+    return result;
+  });
+}
 function toDateText(value) {
   if (!value) {
     return null;
@@ -85,6 +330,14 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists sector_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
     alter table if exists sector_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_base_rate numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_cp_91d_rate numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_cpi_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists kr_m2_yoy numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_high_yield_spread numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+    alter table if exists sector_feature_daily add column if not exists us_10y_real_yield numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
     alter table if exists sector_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
     alter table if exists sector_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
@@ -122,6 +375,20 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists us_consumer_sentiment numeric(18, 6);
     alter table if exists stock_feature_daily add column if not exists us_industrial_production_yoy numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists us_retail_sales_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_base_rate numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_credit_spread_aa_minus_3y numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_cp_91d_rate numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_credit_spread_x_financial numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_credit_spread_x_construction numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_credit_spread_x_high_debt numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_cp_91d_rate_x_financial numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_cp_91d_rate_x_construction numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_cp_91d_rate_x_high_debt numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_cpi_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists kr_m2_yoy numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_high_yield_spread numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_10y_breakeven_inflation numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists us_10y_real_yield numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists kr_export_yoy numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists kr_consumer_sentiment numeric(18, 6);
     alter table if exists stock_feature_daily add column if not exists kr_leading_index_cycle numeric(18, 6);
@@ -161,6 +428,12 @@ async function ensurePredictionFeatureColumns(client) {
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_material_flag numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_osat_flag numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists subgroup_semiconductor_test_flag numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_ai_capex_yoy_x_subgroup_semiconductor numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_ai_capex_qoq_x_subgroup_semiconductor numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_ai_capex_regime_x_subgroup_semiconductor numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor numeric(12, 6);
+    alter table if exists stock_feature_daily add column if not exists semiconductor_foundry_cycle_x_subgroup_semiconductor numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists sox_return_1d_x_subgroup_semiconductor numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists nasdaq_return_1d_x_subgroup_semiconductor numeric(12, 6);
     alter table if exists stock_feature_daily add column if not exists usdkrw_return_1d_x_subgroup_semiconductor numeric(12, 6);
@@ -259,7 +532,72 @@ export async function rebuildSectorDailySnapshot(client) {
 }
 
 export async function rebuildFeatureAndTargetTables(client) {
+  // Keep the previous complete dataset if allocation, SQL, or validation fails.
+  await client.query("begin");
+  try {
+    const addedClassifications=await ensureNaverClassificationFallback(client);
+    if(addedClassifications.length)await rebuildSectorDailySnapshot(client);
+    await rebuildFeatureAndTargetTablesInTransaction(client);
+    const { rows } = await client.query(`select
+      (select count(*) from stock_feature_daily) features,
+      (select count(*) from stock_target_daily) targets`);
+    if (Number(rows[0].features) === 0 || Number(rows[0].targets) === 0) {
+      throw new Error("Feature/target rebuild produced an empty dataset; previous tables preserved");
+    }
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  }
+}
+
+async function rebuildFeatureAndTargetTablesInTransaction(client) {
   await ensurePredictionFeatureColumns(client);
+
+  // Keep raw exchange snapshots intact. Feature and target rows use traded sessions only,
+  // with confirmed split/consolidation history rebased to the latest share unit.
+  await client.query("drop table if exists pg_temp.stock_daily_model_input");
+  await client.query(`
+    create temporary table stock_daily_model_input as
+    with traded as (
+      select s.*,
+        lag(s.close_price) over (partition by s.ticker order by s.trade_date) previous_traded_close,
+        lag(s.shares_outstanding) over (partition by s.ticker order by s.trade_date) previous_traded_shares
+      from stock_daily_snapshot s
+      where coalesce(s.volume,0)>0 and coalesce(s.close_price,0)>0
+    ), action_factors as (
+      select t.*,
+        case
+          when t.previous_traded_close>0
+            and t.previous_traded_shares>0 and t.shares_outstanding>0
+            and abs(t.change_rate)<=0.32
+            and (t.close_price/nullif(t.previous_traded_close,0)/nullif(1+t.change_rate,0)>=1.5
+              or t.close_price/nullif(t.previous_traded_close,0)/nullif(1+t.change_rate,0)<=1/1.5)
+            and (t.previous_traded_shares/nullif(t.shares_outstanding,0)>=1.5
+              or t.previous_traded_shares/nullif(t.shares_outstanding,0)<=1/1.5)
+            and abs(ln((t.close_price/nullif(t.previous_traded_close,0)/nullif(1+t.change_rate,0))
+              /nullif(t.previous_traded_shares/nullif(t.shares_outstanding,0),0)))<=0.16
+          then t.previous_traded_shares/nullif(t.shares_outstanding,0)
+          else 1::numeric
+        end as confirmed_action_factor
+      from traded t
+    ), rebased as (
+      select a.*,
+        coalesce(exp(sum(ln(confirmed_action_factor)) over (
+          partition by ticker order by trade_date
+          rows between 1 following and unbounded following
+        )),1)::numeric as price_basis_factor
+      from action_factors a
+    )
+    select * from rebased
+  `);
+  await client.query(`
+    update stock_daily_model_input
+    set open_price=open_price*price_basis_factor,
+        high_price=high_price*price_basis_factor,
+        low_price=low_price*price_basis_factor,
+        close_price=close_price*price_basis_factor
+  `);
   await client.query("truncate table sector_feature_daily, sector_target_daily, stock_feature_daily, stock_target_daily");
 
   await client.query(`
@@ -283,6 +621,11 @@ export async function rebuildFeatureAndTargetTables(client) {
       dxy_close,
       kr_10y_yield,
       kr_3y_yield,
+      kr_base_rate,
+      kr_credit_spread_aa_minus_3y,
+      kr_cp_91d_rate,
+      kr_cpi_yoy,
+      kr_m2_yoy,
       kr_10y_change_5d,
       kr_term_spread_10y_3y,
       us_10y_yield,
@@ -297,6 +640,9 @@ export async function rebuildFeatureAndTargetTables(client) {
       us_consumer_sentiment,
       us_industrial_production_yoy,
       us_retail_sales_yoy,
+      us_high_yield_spread,
+      us_10y_breakeven_inflation,
+      us_10y_real_yield,
       kr_export_yoy,
       kr_consumer_sentiment,
       kr_leading_index_cycle,
@@ -387,7 +733,7 @@ export async function rebuildFeatureAndTargetTables(client) {
       case
         when s.sector_return_1d_lag5 is null then null
         else (
-          exp(sum(ln(1 + coalesce(s.sector_return_1d, 0))) over (
+          exp(sum(ln(1 + case when coalesce(s.sector_return_1d, 0) > -1 then coalesce(s.sector_return_1d, 0) else null end)) over (
             partition by s.sector_code
             order by s.trade_date
             rows between 4 preceding and current row
@@ -397,7 +743,7 @@ export async function rebuildFeatureAndTargetTables(client) {
       case
         when s.sector_return_1d_lag20 is null then null
         else (
-          exp(sum(ln(1 + coalesce(s.sector_return_1d, 0))) over (
+          exp(sum(ln(1 + case when coalesce(s.sector_return_1d, 0) > -1 then coalesce(s.sector_return_1d, 0) else null end)) over (
             partition by s.sector_code
             order by s.trade_date
             rows between 19 preceding and current row
@@ -419,6 +765,11 @@ export async function rebuildFeatureAndTargetTables(client) {
       mf.dxy_close,
       mf.kr_10y_yield,
       mf.kr_3y_yield,
+      mf.kr_base_rate,
+      mf.kr_credit_spread_aa_minus_3y,
+      mf.kr_cp_91d_rate,
+      mf.kr_cpi_yoy,
+      mf.kr_m2_yoy,
       mf.kr_10y_change_5d,
       mf.kr_term_spread_10y_3y,
       mf.us_10y_yield,
@@ -433,6 +784,9 @@ export async function rebuildFeatureAndTargetTables(client) {
       mf.us_consumer_sentiment,
       mf.us_industrial_production_yoy,
       mf.us_retail_sales_yoy,
+      mf.us_high_yield_spread,
+      mf.us_10y_breakeven_inflation,
+      mf.us_10y_real_yield,
       mf.kr_export_yoy,
       mf.kr_consumer_sentiment,
       mf.kr_leading_index_cycle,
@@ -645,7 +999,7 @@ export async function rebuildFeatureAndTargetTables(client) {
     with sector_nav as (
       select
         s.*,
-        exp(sum(ln(1 + coalesce(s.sector_return_1d, 0))) over (
+        exp(sum(ln(1 + case when coalesce(s.sector_return_1d, 0) > -1 then coalesce(s.sector_return_1d, 0) else null end)) over (
           partition by s.sector_code
           order by s.trade_date
           rows between unbounded preceding and current row
@@ -787,6 +1141,11 @@ export async function rebuildFeatureAndTargetTables(client) {
       dxy_close,
       kr_10y_yield,
       kr_3y_yield,
+      kr_base_rate,
+      kr_credit_spread_aa_minus_3y,
+      kr_cp_91d_rate,
+      kr_cpi_yoy,
+      kr_m2_yoy,
       us_10y_yield,
       us_2y_yield,
       us_fed_funds_rate,
@@ -797,6 +1156,9 @@ export async function rebuildFeatureAndTargetTables(client) {
       us_consumer_sentiment,
       us_industrial_production_yoy,
       us_retail_sales_yoy,
+      us_high_yield_spread,
+      us_10y_breakeven_inflation,
+      us_10y_real_yield,
       kr_export_yoy,
       kr_consumer_sentiment,
       kr_leading_index_cycle,
@@ -833,6 +1195,12 @@ export async function rebuildFeatureAndTargetTables(client) {
       trait_financial_flag,
       trait_biotech_flag,
       trait_construction_real_estate_flag,
+      kr_credit_spread_x_financial,
+      kr_credit_spread_x_construction,
+      kr_credit_spread_x_high_debt,
+      kr_cp_91d_rate_x_financial,
+      kr_cp_91d_rate_x_construction,
+      kr_cp_91d_rate_x_high_debt,
       trait_content_platform_flag,
       trait_defensive_flag,
       trait_industrial_flag,
@@ -848,6 +1216,12 @@ export async function rebuildFeatureAndTargetTables(client) {
       subgroup_semiconductor_material_flag,
       subgroup_semiconductor_osat_flag,
       subgroup_semiconductor_test_flag,
+      semiconductor_ai_capex_yoy_x_subgroup_semiconductor,
+      semiconductor_ai_capex_qoq_x_subgroup_semiconductor,
+      semiconductor_ai_capex_regime_x_subgroup_semiconductor,
+      semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor,
+      semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor,
+      semiconductor_foundry_cycle_x_subgroup_semiconductor,
       sox_return_1d_x_subgroup_semiconductor,
       nasdaq_return_1d_x_subgroup_semiconductor,
       usdkrw_return_1d_x_subgroup_semiconductor,
@@ -981,7 +1355,7 @@ export async function rebuildFeatureAndTargetTables(client) {
           order by s.trade_date
           rows between 19 preceding and current row
         ) as stock_volatility_20d
-      from stock_daily_snapshot s
+      from stock_daily_model_input s
       left join stock_short_sale_daily ss
         on ss.trade_date = s.trade_date
        and ss.ticker = s.ticker
@@ -1085,6 +1459,11 @@ export async function rebuildFeatureAndTargetTables(client) {
       sf.dxy_close,
       sf.kr_10y_yield,
       sf.kr_3y_yield,
+      sf.kr_base_rate,
+      sf.kr_credit_spread_aa_minus_3y,
+      sf.kr_cp_91d_rate,
+      sf.kr_cpi_yoy,
+      sf.kr_m2_yoy,
       sf.us_10y_yield,
       sf.us_2y_yield,
       sf.us_fed_funds_rate,
@@ -1095,6 +1474,9 @@ export async function rebuildFeatureAndTargetTables(client) {
       sf.us_consumer_sentiment,
       sf.us_industrial_production_yoy,
       sf.us_retail_sales_yoy,
+      sf.us_high_yield_spread,
+      sf.us_10y_breakeven_inflation,
+      sf.us_10y_real_yield,
       sf.kr_export_yoy,
       sf.kr_consumer_sentiment,
       sf.kr_leading_index_cycle,
@@ -1131,6 +1513,18 @@ export async function rebuildFeatureAndTargetTables(client) {
       coalesce((tp.trait_flags_json ->> 'financial')::numeric, 0::numeric) as trait_financial_flag,
       coalesce((tp.trait_flags_json ->> 'biotech')::numeric, 0::numeric) as trait_biotech_flag,
       coalesce((tp.trait_flags_json ->> 'construction_real_estate')::numeric, 0::numeric) as trait_construction_real_estate_flag,
+      coalesce(sf.kr_credit_spread_aa_minus_3y, 0::numeric)
+        * coalesce((tp.trait_flags_json ->> 'financial')::numeric, 0::numeric) as kr_credit_spread_x_financial,
+      coalesce(sf.kr_credit_spread_aa_minus_3y, 0::numeric)
+        * coalesce((tp.trait_flags_json ->> 'construction_real_estate')::numeric, 0::numeric) as kr_credit_spread_x_construction,
+      coalesce(sf.kr_credit_spread_aa_minus_3y, 0::numeric)
+        * coalesce(fa.high_debt_ratio_flag, 0)::numeric as kr_credit_spread_x_high_debt,
+      coalesce(sf.kr_cp_91d_rate, 0::numeric)
+        * coalesce((tp.trait_flags_json ->> 'financial')::numeric, 0::numeric) as kr_cp_91d_rate_x_financial,
+      coalesce(sf.kr_cp_91d_rate, 0::numeric)
+        * coalesce((tp.trait_flags_json ->> 'construction_real_estate')::numeric, 0::numeric) as kr_cp_91d_rate_x_construction,
+      coalesce(sf.kr_cp_91d_rate, 0::numeric)
+        * coalesce(fa.high_debt_ratio_flag, 0)::numeric as kr_cp_91d_rate_x_high_debt,
       coalesce((tp.trait_flags_json ->> 'content_platform')::numeric, 0::numeric) as trait_content_platform_flag,
       coalesce((tp.trait_flags_json ->> 'defensive')::numeric, 0::numeric) as trait_defensive_flag,
       coalesce((tp.trait_flags_json ->> 'industrial')::numeric, 0::numeric) as trait_industrial_flag,
@@ -1146,6 +1540,12 @@ export async function rebuildFeatureAndTargetTables(client) {
       case when sg.subgroup_key = 'semiconductor_material' then 1::numeric else 0::numeric end as subgroup_semiconductor_material_flag,
       case when sg.subgroup_key = 'semiconductor_osat_package' then 1::numeric else 0::numeric end as subgroup_semiconductor_osat_flag,
       case when sg.subgroup_key = 'semiconductor_test_component' then 1::numeric else 0::numeric end as subgroup_semiconductor_test_flag,
+      case when sg.subgroup_key like 'semiconductor_%' then coalesce(mf.semiconductor_ai_capex_yoy, 0::numeric) else 0::numeric end as semiconductor_ai_capex_yoy_x_subgroup_semiconductor,
+      case when sg.subgroup_key like 'semiconductor_%' then coalesce(mf.semiconductor_ai_capex_qoq, 0::numeric) else 0::numeric end as semiconductor_ai_capex_qoq_x_subgroup_semiconductor,
+      case when sg.subgroup_key like 'semiconductor_%' then coalesce(mf.semiconductor_ai_capex_regime_score, 0::numeric) else 0::numeric end as semiconductor_ai_capex_regime_x_subgroup_semiconductor,
+      case when sg.subgroup_key like 'semiconductor_%' then coalesce(mf.semiconductor_tsmc_revenue_mom, 0::numeric) else 0::numeric end as semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor,
+      case when sg.subgroup_key like 'semiconductor_%' then coalesce(mf.semiconductor_tsmc_revenue_yoy, 0::numeric) else 0::numeric end as semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor,
+      case when sg.subgroup_key like 'semiconductor_%' then coalesce(mf.semiconductor_foundry_cycle_score, 0::numeric) else 0::numeric end as semiconductor_foundry_cycle_x_subgroup_semiconductor,
       case when sg.subgroup_key like 'semiconductor_%' then sf.sox_return_1d else 0::numeric end as sox_return_1d_x_subgroup_semiconductor,
       case when sg.subgroup_key like 'semiconductor_%' then sf.nasdaq_return_1d else 0::numeric end as nasdaq_return_1d_x_subgroup_semiconductor,
       case when sg.subgroup_key like 'semiconductor_%' then sf.usdkrw_return_1d else 0::numeric end as usdkrw_return_1d_x_subgroup_semiconductor,
@@ -1330,9 +1730,14 @@ export async function rebuildFeatureAndTargetTables(client) {
     left join stock_subgroup_override sg
       on sg.ticker = s.ticker
      and sg.is_active = 1
+    left join macro_feature_daily mf
+      on mf.trade_date = s.trade_date
     left join stock_trait_profile_daily tp
       on tp.trade_date = s.trade_date
      and tp.ticker = s.ticker
+    left join stock_financial_asof_daily fa
+      on fa.trade_date = s.trade_date
+     and fa.ticker = s.ticker
     left join stock_disclosure_daily sd
       on sd.trade_date = s.trade_date
      and sd.ticker = s.ticker
@@ -1345,7 +1750,10 @@ export async function rebuildFeatureAndTargetTables(client) {
       market,
       sector_code,
       sector_name,
+      stock_return_1d_fwd,
       stock_return_5d_fwd,
+      stock_return_20d_fwd,
+      stock_return_60d_fwd,
       sector_return_5d_fwd,
       stock_excess_return_5d_fwd,
       is_excess_vs_sector_5d_fwd,
@@ -1357,9 +1765,18 @@ export async function rebuildFeatureAndTargetTables(client) {
       s.market,
       c.sector_code,
       c.sector_name,
+      case when lead(s.close_price, 1) over (partition by s.ticker order by s.trade_date) is null or coalesce(s.close_price, 0) = 0 then null
+        else lead(s.close_price, 1) over (partition by s.ticker order by s.trade_date) / s.close_price - 1
+      end as stock_return_1d_fwd,
       case when lead(s.close_price, 5) over (partition by s.ticker order by s.trade_date) is null or coalesce(s.close_price, 0) = 0 then null
         else lead(s.close_price, 5) over (partition by s.ticker order by s.trade_date) / s.close_price - 1
       end as stock_return_5d_fwd,
+      case when lead(s.close_price, 20) over (partition by s.ticker order by s.trade_date) is null or coalesce(s.close_price, 0) = 0 then null
+        else lead(s.close_price, 20) over (partition by s.ticker order by s.trade_date) / s.close_price - 1
+      end as stock_return_20d_fwd,
+      case when lead(s.close_price, 60) over (partition by s.ticker order by s.trade_date) is null or coalesce(s.close_price, 0) = 0 then null
+        else lead(s.close_price, 60) over (partition by s.ticker order by s.trade_date) / s.close_price - 1
+      end as stock_return_60d_fwd,
       st.sector_return_5d_fwd,
       case
         when st.sector_return_5d_fwd is null or lead(s.close_price, 5) over (partition by s.ticker order by s.trade_date) is null or coalesce(s.close_price, 0) = 0 then null
@@ -1371,26 +1788,32 @@ export async function rebuildFeatureAndTargetTables(client) {
         else 0
       end as is_excess_vs_sector_5d_fwd,
       current_timestamp
-    from stock_daily_snapshot s
-    join stock_industry_classification c
+    from stock_daily_model_input s
+      join stock_industry_classification c
       on c.ticker = s.ticker
      and c.is_current = 1
     join sector_target_daily st
       on st.trade_date = s.trade_date
      and st.sector_code = concat(case when s.market = 'KOSPI' then 'P' else 'D' end, '_', coalesce(nullif(c.sector_code, ''), substr(md5(coalesce(nullif(c.sector_name, ''), '미분류')), 1, 17)))
   `);
+  await client.query("drop table if exists pg_temp.stock_daily_model_input");
 }
 
 export async function saveModelRegistry(client, model) {
   if (model.status === "active") {
+    const ticker = model.metadata?.ticker ?? null;
     await client.query(
       `
         update model_registry
         set status = 'archived'
         where model_type = $1
           and status = 'active'
+          and (
+            ($2::text is null and coalesce(metadata->>'ticker', '') = '')
+            or ($2::text is not null and metadata->>'ticker' = $2)
+          )
       `,
-      [model.model_type],
+      [model.model_type, ticker],
     );
   }
 
@@ -1453,11 +1876,12 @@ export async function saveTrainingRun(client, run) {
   );
 }
 
-export async function getTrainingDataset(client, modelType) {
+export async function getTrainingDataset(client, modelType, options = {}) {
   if (modelType === "sector") {
     const { rows } = await client.query(`
       select
         f.trade_date,
+        mrs.signals as macro_release_signals,
         f.sector_code as entity_key,
         f.sector_name as entity_name,
         f.sector_return_1d,
@@ -1474,12 +1898,20 @@ export async function getTrainingDataset(client, modelType) {
         f.dxy_close,
         f.kr_10y_yield,
         f.kr_3y_yield,
+        f.kr_base_rate,
+        f.kr_credit_spread_aa_minus_3y,
+        f.kr_cp_91d_rate,
+        f.kr_cpi_yoy,
+        f.kr_m2_yoy,
         f.kr_10y_change_5d,
         f.kr_term_spread_10y_3y,
         f.us_10y_yield,
         f.us_2y_yield,
         f.us_10y_change_5d,
         f.us_term_spread_10y_2y,
+        f.us_high_yield_spread,
+        f.us_10y_breakeven_inflation,
+        f.us_10y_real_yield,
         f.wti_return_5d,
         f.brent_return_5d,
         f.gold_return_5d,
@@ -1516,20 +1948,32 @@ export async function getTrainingDataset(client, modelType) {
         f.kosdaq_excess_return_vs_kospi_x_content,
         case when t.sector_return_5d_fwd > 0 then 1 else 0 end as label,
         t.sector_excess_return_5d_fwd as actual_excess_return_5d,
-        t.sector_return_5d_fwd as actual_return_5d
+        t.sector_return_5d_fwd as actual_return_5d,
+        t.sector_return_5d_fwd as actual_return
       from sector_feature_daily f
       join sector_target_daily t
         on t.trade_date = f.trade_date
        and t.sector_code = f.sector_code
+      left join macro_release_signal_daily mrs on mrs.trade_date = f.trade_date
       where t.sector_return_5d_fwd is not null
       order by f.trade_date, f.sector_code
     `);
-    return rows;
+    return attachMacroReleaseFeatures(rows);
   }
 
-    const { rows } = await client.query(`
+  const targetColumn = modelType === "stock_1d" ? "stock_return_1d_fwd" : modelType === "stock_20d" ? "stock_return_20d_fwd" : modelType === "stock_60d" ? "stock_return_60d_fwd" : "stock_return_5d_fwd";
+  const actualReturnAlias = modelType === "stock_1d" ? "actual_return_1d" : "actual_return_5d";
+  // A rotating date+ticker hash keeps the full-universe distribution without loading millions of rows into Node.
+  const stockTrainingSampleSql = modelType.startsWith("stock") && !options.ticker && !options.businessGroup
+    ? "and mod(abs(hashtext(f.ticker || '|' || f.trade_date::text)::bigint), 100) < 3"
+    : "";
+  const trainingEligibilityFilter = options.selectedIndustryModel
+    ? ""
+    : `${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}${STOCK_MODEL_QUANT_FILTER_SQL}`;
+  const { rows } = await client.query(`
       select
         f.trade_date,
+        mrs.signals as macro_release_signals,
         f.ticker as entity_key,
         m.name_kr as entity_name,
         f.sector_code,
@@ -1589,8 +2033,17 @@ export async function getTrainingDataset(client, modelType) {
       f.dxy_close,
       f.kr_10y_yield,
       f.kr_3y_yield,
+      f.kr_base_rate,
+      f.kr_credit_spread_aa_minus_3y,
+      f.kr_cp_91d_rate,
+      f.kr_cpi_yoy,
+      f.kr_m2_yoy,
+      f.kr_consumer_sentiment,
       f.us_10y_yield,
       f.us_2y_yield,
+      f.us_high_yield_spread,
+      f.us_10y_breakeven_inflation,
+      f.us_10y_real_yield,
       f.wti_return_5d,
       f.brent_return_5d,
       f.gold_return_5d,
@@ -1611,6 +2064,12 @@ export async function getTrainingDataset(client, modelType) {
       f.peer_asml_return_1d,
       f.peer_mu_return_1d,
       f.semiconductor_peer_avg_return_1d,
+      semi.semiconductor_ai_capex_yoy,
+      semi.semiconductor_ai_capex_qoq,
+      semi.semiconductor_ai_capex_regime_score,
+      semi.semiconductor_tsmc_revenue_mom,
+      semi.semiconductor_tsmc_revenue_yoy,
+      semi.semiconductor_foundry_cycle_score,
       f.gold_return_5d_x_defensive,
       f.copper_return_5d_x_industrial,
       f.china_proxy_return_5d_x_china_sensitive,
@@ -1619,6 +2078,12 @@ export async function getTrainingDataset(client, modelType) {
       f.trait_financial_flag,
       f.trait_biotech_flag,
       f.trait_construction_real_estate_flag,
+      f.kr_credit_spread_x_financial,
+      f.kr_credit_spread_x_construction,
+      f.kr_credit_spread_x_high_debt,
+      f.kr_cp_91d_rate_x_financial,
+      f.kr_cp_91d_rate_x_construction,
+      f.kr_cp_91d_rate_x_high_debt,
       f.trait_content_platform_flag,
       f.trait_defensive_flag,
       f.trait_industrial_flag,
@@ -1636,6 +2101,12 @@ export async function getTrainingDataset(client, modelType) {
       f.subgroup_semiconductor_material_flag,
       f.subgroup_semiconductor_osat_flag,
       f.subgroup_semiconductor_test_flag,
+      f.semiconductor_ai_capex_yoy_x_subgroup_semiconductor,
+      f.semiconductor_ai_capex_qoq_x_subgroup_semiconductor,
+      f.semiconductor_ai_capex_regime_x_subgroup_semiconductor,
+      f.semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor,
+      f.semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor,
+      f.semiconductor_foundry_cycle_x_subgroup_semiconductor,
       f.sox_return_1d_x_subgroup_semiconductor,
       f.nasdaq_return_1d_x_subgroup_semiconductor,
       f.usdkrw_return_1d_x_subgroup_semiconductor,
@@ -1667,20 +2138,62 @@ export async function getTrainingDataset(client, modelType) {
       f.sp500_return_1d,
       f.vix_close,
       f.vix_return_1d,
-      case when t.stock_return_5d_fwd > 0 then 1 else 0 end as label,
-      t.stock_excess_return_5d_fwd as actual_excess_return_5d,
-      t.stock_return_5d_fwd as actual_return_5d
+      semi.semiconductor_ai_capex_yoy,
+      semi.semiconductor_ai_capex_qoq,
+      semi.semiconductor_ai_capex_regime_score,
+      semi.semiconductor_tsmc_revenue_mom,
+      semi.semiconductor_tsmc_revenue_yoy,
+      semi.semiconductor_foundry_cycle_score,
+      chemical.wti_naphtha_spread,
+      chemical.naphtha_dubai_spread,
+      ${FURNITURE_SALES_YOY_SQL},
+      ${FURNITURE_CONTEXT_YOY_SQL},
+      ${MACHINERY_PRODUCTION_YOY_SQL},
+      ${MACHINERY_EXPORTS_YOY_SQL},
+      ${MACHINERY_DEMAND_SQL},
+      ${ELECTRICAL_INDICATORS_SQL},
+      ${TELECOM_INDICATORS_SQL},
+      ${KOSIS_SECTOR_PROXY_SQL},
+      ${CUSTOMS_SECTOR_EXPORT_SQL},
+      ${INDUSTRY_CATALOG_SQL},
+      ${SOFTWARE_INDICATORS_SQL},
+      industry_lag.kr_3y_yield_lag1,
+      industry_lag.kr_credit_spread_aa_minus_3y_lag1,
+      case when t.${targetColumn} > 0 then 1 else 0 end as label,
+      ${modelType === "stock_1d" ? "null" : "t.stock_excess_return_5d_fwd"} as actual_excess_return_5d,
+      t.${targetColumn} as ${actualReturnAlias},
+      t.${targetColumn} as actual_return
     from stock_feature_daily f
     join stock_target_daily t
       on t.trade_date = f.trade_date
      and t.ticker = f.ticker
     join stock_master m on m.ticker = f.ticker
-    where t.stock_return_5d_fwd is not null
-    ${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}
-    ${STOCK_MODEL_QUANT_FILTER_SQL}
+    ${CHEMICAL_FACTOR_JOIN_SQL}
+    ${INDUSTRY_LAG_JOIN_SQL}
+    left join macro_release_signal_daily mrs on mrs.trade_date = f.trade_date
+    left join lateral (
+      select
+        max(factor_value) filter (where factor_key = 'semiconductor_ai_capex_yoy') as semiconductor_ai_capex_yoy,
+        max(factor_value) filter (where factor_key = 'semiconductor_ai_capex_qoq') as semiconductor_ai_capex_qoq,
+        max(factor_value) filter (where factor_key = 'semiconductor_ai_capex_regime_score') as semiconductor_ai_capex_regime_score,
+        max(factor_value) filter (where factor_key = 'semiconductor_tsmc_revenue_mom') as semiconductor_tsmc_revenue_mom,
+        max(factor_value) filter (where factor_key = 'semiconductor_tsmc_revenue_yoy') as semiconductor_tsmc_revenue_yoy,
+        max(factor_value) filter (where factor_key = 'semiconductor_foundry_cycle_score') as semiconductor_foundry_cycle_score
+      from (
+        select distinct on (factor_key) factor_key, factor_value
+        from semiconductor_external_factor_daily
+        where trade_date <= f.trade_date
+        order by factor_key, trade_date desc, collected_at desc
+      ) latest_semiconductor_factors
+    ) semi on true
+    where t.${targetColumn} is not null
+      and ($1::varchar is null or f.ticker=$1::varchar)
+      and ($2::text is null or exists (select 1 from stock_model_industry_history model_group_candidate where model_group_candidate.ticker=f.ticker and model_group_candidate.taxonomy_version='business-v1' and model_group_candidate.group_key=$2::text))
+    ${trainingEligibilityFilter}
+    ${stockTrainingSampleSql}
     order by f.trade_date, f.ticker
-  `);
-  return rows;
+  `, [options.ticker ?? null, options.businessGroup ?? null]);
+  return attachModelIndustries(client, attachMacroReleaseFeatures(rows), options);
 }
 
 export async function getActiveModels(client) {
@@ -1693,21 +2206,47 @@ export async function getActiveModels(client) {
   return rows;
 }
 
-export async function getLatestPredictionFeatureRows(client, modelType) {
+export async function getLatestPredictionFeatureRows(client, modelType, options = {}) {
   if (modelType === "sector") {
     const { rows } = await client.query(`
       with latest as (
         select max(trade_date) as latest_trade_date
         from sector_feature_daily
       )
-      select f.*
+      select
+        f.*,
+        mrs.signals as macro_release_signals,
+        coalesce(ns.news_intensity, 0) as news_intensity,
+        coalesce(ns.market_bias_score, 0) as news_market_bias_score,
+        t.sector_return_5d_fwd as actual_return
       from sector_feature_daily f
       join latest l on l.latest_trade_date = f.trade_date
+      left join sector_target_daily t
+        on t.trade_date = f.trade_date
+       and t.sector_code = f.sector_code
+      left join news_market_signal_daily ns on ns.trade_date = f.trade_date
+      left join macro_release_signal_daily mrs on mrs.trade_date = f.trade_date
       order by f.sector_code
     `);
-    return rows;
+    return attachMacroReleaseFeatures(rows);
   }
 
+  const targetColumn = modelType === "stock_1d" ? "stock_return_1d_fwd" : "stock_return_5d_fwd";
+  const stockEligibilityFilter = options.selectedIndustryModelRows === true
+    ? `
+      and exists (
+        select 1
+        from industry_selected_stock_daily selected
+        join industry_universe_daily universe
+          on universe.trade_date = selected.trade_date
+         and universe.naver_sector = selected.naver_sector
+         and universe.ticker = selected.ticker
+        where selected.ticker = f.ticker
+          and selected.trade_date = (select max(trade_date) from industry_selected_stock_daily)
+          and universe.financial_pass = true
+      )
+    `
+    : `${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}${STOCK_MODEL_QUANT_FILTER_SQL}`;
   const { rows } = await client.query(`
     with latest as (
       select max(trade_date) as latest_trade_date
@@ -1715,7 +2254,35 @@ export async function getLatestPredictionFeatureRows(client, modelType) {
     )
     select
       f.*,
+      mrs.signals as macro_release_signals,
+      semi.semiconductor_ai_capex_yoy,
+      semi.semiconductor_ai_capex_qoq,
+      semi.semiconductor_ai_capex_regime_score,
+      semi.semiconductor_tsmc_revenue_mom,
+      semi.semiconductor_tsmc_revenue_yoy,
+      semi.semiconductor_foundry_cycle_score,
+      chemical.wti_naphtha_spread,
+      chemical.naphtha_dubai_spread,
+      ${FURNITURE_SALES_YOY_SQL},
+      ${FURNITURE_CONTEXT_YOY_SQL},
+      ${MACHINERY_PRODUCTION_YOY_SQL},
+      ${MACHINERY_EXPORTS_YOY_SQL},
+      ${MACHINERY_DEMAND_SQL},
+      ${ELECTRICAL_INDICATORS_SQL},
+      ${TELECOM_INDICATORS_SQL},
+      ${KOSIS_SECTOR_PROXY_SQL},
+      ${CUSTOMS_SECTOR_EXPORT_SQL},
+      ${INDUSTRY_CATALOG_SQL},
+      ${SOFTWARE_INDICATORS_SQL},
+      industry_lag.kr_3y_yield_lag1,
+      industry_lag.kr_credit_spread_aa_minus_3y_lag1,
       m.name_kr,
+      coalesce(ns.news_attention_score, 0) as news_attention_score,
+      coalesce(ns.news_signal_score, 0) as news_signal_score,
+      coalesce(ns.topic_count, 0) as news_topic_count,
+      t.${targetColumn} as actual_return,
+      ${modelType === "stock_1d" ? "null" : "t.stock_excess_return_5d_fwd"} as actual_excess_return_5d,
+      case when t.${targetColumn} > 0 then 1 else 0 end as hit_flag,
       coalesce(fa.pre_filter_status, 'pass') as pre_filter_status,
       coalesce(fa.financial_judgement, 'unavailable') as financial_judgement,
       fa.financial_risk_score,
@@ -1723,16 +2290,37 @@ export async function getLatestPredictionFeatureRows(client, modelType) {
     from stock_feature_daily f
     join latest l on l.latest_trade_date = f.trade_date
     join stock_master m on m.ticker = f.ticker
+    ${CHEMICAL_FACTOR_JOIN_SQL}
+    ${INDUSTRY_LAG_JOIN_SQL}
+    left join lateral (
+      select
+        max(factor_value) filter (where factor_key = 'semiconductor_ai_capex_yoy') as semiconductor_ai_capex_yoy,
+        max(factor_value) filter (where factor_key = 'semiconductor_ai_capex_qoq') as semiconductor_ai_capex_qoq,
+        max(factor_value) filter (where factor_key = 'semiconductor_ai_capex_regime_score') as semiconductor_ai_capex_regime_score,
+        max(factor_value) filter (where factor_key = 'semiconductor_tsmc_revenue_mom') as semiconductor_tsmc_revenue_mom,
+        max(factor_value) filter (where factor_key = 'semiconductor_tsmc_revenue_yoy') as semiconductor_tsmc_revenue_yoy,
+        max(factor_value) filter (where factor_key = 'semiconductor_foundry_cycle_score') as semiconductor_foundry_cycle_score
+      from (
+        select distinct on (factor_key) factor_key, factor_value
+        from semiconductor_external_factor_daily
+        where trade_date <= f.trade_date
+        order by factor_key, trade_date desc, collected_at desc
+      ) latest_semiconductor_factors
+    ) semi on true
+    left join stock_target_daily t on t.trade_date=f.trade_date and t.ticker=f.ticker
+    left join macro_release_signal_daily mrs on mrs.trade_date = f.trade_date
+    left join stock_news_signal_daily ns
+      on ns.trade_date = f.trade_date
+     and ns.ticker = f.ticker
     left join stock_financial_asof_daily fa
       on fa.trade_date = f.trade_date
      and fa.ticker = f.ticker
     where 1 = 1
     and coalesce(fa.pre_filter_status, 'pass') <> 'reject'
-    ${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}
-    ${STOCK_MODEL_QUANT_FILTER_SQL}
+    ${stockEligibilityFilter}
     order by f.ticker
   `);
-  return rows;
+  return attachModelIndustries(client, attachMacroReleaseFeatures(rows), options);
 }
 
 export async function getHistoricalPredictionDates(client, modelType, options = {}) {
@@ -1754,6 +2342,7 @@ export async function getHistoricalPredictionDates(client, modelType, options = 
     return rows.map((row) => row.trade_date);
   }
 
+  const targetColumn = modelType === "stock_1d" ? "stock_return_1d_fwd" : "stock_return_5d_fwd";
   const { rows } = await client.query(`
     select distinct f.trade_date
     from stock_feature_daily f
@@ -1764,7 +2353,7 @@ export async function getHistoricalPredictionDates(client, modelType, options = 
     left join stock_financial_asof_daily fa
       on fa.trade_date = f.trade_date
      and fa.ticker = f.ticker
-    where t.stock_return_5d_fwd is not null
+    where t.${targetColumn} is not null
       and coalesce(fa.pre_filter_status, 'pass') <> 'reject'
       and ($1::date is null or f.trade_date >= $1)
       and ($2::date is null or f.trade_date <= $2)
@@ -1778,25 +2367,56 @@ export async function getHistoricalPredictionDates(client, modelType, options = 
 export async function getHistoricalPredictionFeatureRows(client, modelType, options = {}) {
   const dateFrom = options.dateFrom ?? null;
   const dateTo = options.dateTo ?? null;
+  const subgroupOnly = options.subgroupOnly ?? null;
 
   if (modelType === "sector") {
     const { rows } = await client.query(`
-      select f.*
+      select
+        f.*,
+        mrs.signals as macro_release_signals,
+        coalesce(ns.news_intensity, 0) as news_intensity,
+        coalesce(ns.market_bias_score, 0) as news_market_bias_score,
+        t.sector_return_5d_fwd as actual_return
       from sector_feature_daily f
       join sector_target_daily t
         on t.trade_date = f.trade_date
        and t.sector_code = f.sector_code
+      left join news_market_signal_daily ns on ns.trade_date = f.trade_date
+      left join macro_release_signal_daily mrs on mrs.trade_date = f.trade_date
       where t.sector_return_5d_fwd is not null
         and ($1::date is null or f.trade_date >= $1)
         and ($2::date is null or f.trade_date <= $2)
       order by f.trade_date, f.sector_code
     `, [dateFrom, dateTo]);
-    return rows;
+    return attachMacroReleaseFeatures(rows);
   }
 
+  const targetColumn = modelType === "stock_1d" ? "stock_return_1d_fwd" : "stock_return_5d_fwd";
   const { rows } = await client.query(`
     select
       f.*,
+      mrs.signals as macro_release_signals,
+      chemical.wti_naphtha_spread,
+      chemical.naphtha_dubai_spread,
+      ${FURNITURE_SALES_YOY_SQL},
+      ${FURNITURE_CONTEXT_YOY_SQL},
+      ${MACHINERY_PRODUCTION_YOY_SQL},
+      ${MACHINERY_EXPORTS_YOY_SQL},
+      ${MACHINERY_DEMAND_SQL},
+      ${ELECTRICAL_INDICATORS_SQL},
+      ${TELECOM_INDICATORS_SQL},
+      ${KOSIS_SECTOR_PROXY_SQL},
+      ${CUSTOMS_SECTOR_EXPORT_SQL},
+      ${INDUSTRY_CATALOG_SQL},
+      ${SOFTWARE_INDICATORS_SQL},
+      industry_lag.kr_3y_yield_lag1,
+      industry_lag.kr_credit_spread_aa_minus_3y_lag1,
+      coalesce(ns.news_attention_score, 0) as news_attention_score,
+      coalesce(ns.news_signal_score, 0) as news_signal_score,
+      coalesce(ns.topic_count, 0) as news_topic_count,
+      t.${targetColumn} as actual_return,
+      ${modelType === "stock_1d" ? "null" : "t.stock_excess_return_5d_fwd"} as actual_excess_return_5d,
+      case when t.${targetColumn} > 0 then 1 else 0 end as hit_flag,
       coalesce(fa.pre_filter_status, 'pass') as pre_filter_status,
       coalesce(fa.financial_judgement, 'unavailable') as financial_judgement,
       fa.financial_risk_score,
@@ -1806,18 +2426,25 @@ export async function getHistoricalPredictionFeatureRows(client, modelType, opti
       on t.trade_date = f.trade_date
      and t.ticker = f.ticker
     join stock_master m on m.ticker = f.ticker
+    ${CHEMICAL_FACTOR_JOIN_SQL}
+    ${INDUSTRY_LAG_JOIN_SQL}
+    left join stock_news_signal_daily ns
+      on ns.trade_date = f.trade_date
+     and ns.ticker = f.ticker
+    left join macro_release_signal_daily mrs on mrs.trade_date = f.trade_date
     left join stock_financial_asof_daily fa
       on fa.trade_date = f.trade_date
      and fa.ticker = f.ticker
-    where t.stock_return_5d_fwd is not null
+    where t.${targetColumn} is not null
       and coalesce(fa.pre_filter_status, 'pass') <> 'reject'
       and ($1::date is null or f.trade_date >= $1)
       and ($2::date is null or f.trade_date <= $2)
+      and ($3::varchar is null or f.subgroup_key like concat($3, '%'))
       ${STOCK_MODEL_SEGMENT_EXCLUSION_SQL}
       ${STOCK_MODEL_QUANT_FILTER_SQL}
     order by f.trade_date, f.ticker
-  `, [dateFrom, dateTo]);
-  return rows;
+  `, [dateFrom, dateTo, subgroupOnly]);
+  return attachModelIndustries(client, attachMacroReleaseFeatures(rows), options);
 }
 
 export async function replaceSectorPredictions(client, predictionDate, modelVersion, rows) {
@@ -1829,17 +2456,18 @@ export async function replaceSectorPredictions(client, predictionDate, modelVers
   for (const batch of chunkRows(rows)) {
     const values = [];
     const placeholders = batch.map((row, index) => {
-      const offset = index * 7;
+      const offset = index * 8;
       values.push(
         predictionDate,
         row.sector_code,
         row.sector_name,
         modelVersion,
         row.probability,
+        row.expected_return ?? null,
         row.score,
         row.rank,
       );
-      return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, current_timestamp)`;
+      return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, current_timestamp)`;
     });
 
     await client.query(
@@ -1850,6 +2478,7 @@ export async function replaceSectorPredictions(client, predictionDate, modelVers
           sector_name,
           model_version,
           probability,
+          expected_return,
           score,
           rank,
           created_at
@@ -1870,7 +2499,7 @@ export async function replaceStockPredictions(client, predictionDate, modelVersi
   for (const batch of chunkRows(rows)) {
     const values = [];
     const placeholders = batch.map((row, index) => {
-      const offset = index * 15;
+      const offset = index * 16;
       values.push(
         predictionDate,
         row.ticker,
@@ -1878,6 +2507,7 @@ export async function replaceStockPredictions(client, predictionDate, modelVersi
         row.sector_name,
         modelVersion,
         row.probability,
+        row.expected_return ?? null,
         row.score,
         row.rank,
         row.strategy_type ?? "neutral",
@@ -1888,7 +2518,7 @@ export async function replaceStockPredictions(client, predictionDate, modelVersi
         row.financial_risk_score ?? null,
         row.financial_reason_summary ?? null,
       );
-      return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9}, $${offset + 10}, $${offset + 11}, $${offset + 12}, $${offset + 13}, $${offset + 14}, $${offset + 15}, current_timestamp)`;
+      return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9}, $${offset + 10}, $${offset + 11}, $${offset + 12}, $${offset + 13}, $${offset + 14}, $${offset + 15}, $${offset + 16}, current_timestamp)`;
     });
 
     await client.query(
@@ -1900,6 +2530,7 @@ export async function replaceStockPredictions(client, predictionDate, modelVersi
           sector_name,
           model_version,
           probability,
+          expected_return,
           score,
           rank,
           strategy_type,
@@ -1925,6 +2556,9 @@ export async function refreshPredictionEvaluations(client, options = {}) {
   const sectorDateFrom = options.sectorDateFrom ?? null;
   const sectorDateTo = options.sectorDateTo ?? null;
   const sectorModelVersion = options.sectorModelVersion ?? null;
+  const stockOneDayDateFrom = options.stockOneDayDateFrom ?? null;
+  const stockOneDayDateTo = options.stockOneDayDateTo ?? null;
+  const stockOneDayModelVersion = options.stockOneDayModelVersion ?? null;
 
   await client.query(`
     insert into prediction_evaluation_daily (
@@ -2001,6 +2635,31 @@ export async function refreshPredictionEvaluations(client, options = {}) {
         hit_flag = excluded.hit_flag,
         created_at = current_timestamp
   `, [stockDateFrom, stockDateTo, stockModelVersion]);
+
+  if (stockOneDayModelVersion) {
+  await client.query(`
+    insert into prediction_evaluation_daily (
+      prediction_date, entity_type, entity_key, model_version, predicted_probability,
+      actual_return_1d, hit_flag, created_at
+    )
+    select
+      p.prediction_date, 'stock_1d', p.ticker, p.model_version, p.probability,
+      t.stock_return_1d_fwd, case when t.stock_return_1d_fwd > 0 then 1 else 0 end, current_timestamp
+    from stock_prediction_daily p
+    join stock_target_daily t on t.trade_date = p.prediction_date and t.ticker = p.ticker
+    where t.stock_return_1d_fwd is not null
+      and ($1::date is null or p.prediction_date >= $1)
+      and ($2::date is null or p.prediction_date <= $2)
+      and ($3::varchar is null or p.model_version = $3)
+    on conflict (prediction_date, entity_type, entity_key, model_version) do update
+    set predicted_probability = excluded.predicted_probability,
+        actual_return_1d = excluded.actual_return_1d,
+        actual_return_5d = null,
+        actual_excess_return_5d = null,
+        hit_flag = excluded.hit_flag,
+        created_at = current_timestamp
+    `, [stockOneDayDateFrom, stockOneDayDateTo, stockOneDayModelVersion]);
+  }
 }
 
 export async function getMonitoringOverview(client) {

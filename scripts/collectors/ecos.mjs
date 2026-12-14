@@ -106,6 +106,24 @@ export async function collectEcosFactors(tradeDate) {
   const usdkrw = await fetchEcosSeries(getEcosSeriesConfig("ECOS_USDKRW"), tradeDate, apiKey);
   const kr10y = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR10Y"), tradeDate, apiKey);
   const kr3y = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR3Y"), tradeDate, apiKey);
+  const krCorporateAa = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR_CORPORATE_AA_3Y", { statCode: "817Y002", itemCode1: "010300000" }), tradeDate, apiKey);
+  const krTreasury3y = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR_TREASURY_3Y", { statCode: "817Y002", itemCode1: "010200000" }), tradeDate, apiKey);
+  const krCp91d = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR_CP_91D", { statCode: "817Y002", itemCode1: "010503000" }), tradeDate, apiKey);
+  const krBaseRate = await fetchEcosSeries(
+    getEcosSeriesConfig("ECOS_KR_BASE_RATE", { statCode: "722Y001", itemCode1: "0101000" }),
+    tradeDate,
+    apiKey,
+  );
+  const krCpi = await fetchEcosSeries(
+    getEcosSeriesConfig("ECOS_KR_CPI", { statCode: "901Y009", cycle: "M", itemCode1: "0", lookbackPeriods: 18 }),
+    tradeDate,
+    apiKey,
+  );
+  const krM2 = await fetchEcosSeries(
+    getEcosSeriesConfig("ECOS_KR_M2", { statCode: "161Y005", cycle: "M", itemCode1: "BBHS00", lookbackPeriods: 18 }),
+    tradeDate,
+    apiKey,
+  );
   const krExport = await fetchEcosSeries(getEcosSeriesConfig("ECOS_KR_EXPORT", { cycle: "M", lookbackPeriods: 18 }), tradeDate, apiKey);
   const krConsumerSentiment = await fetchEcosSeries(
     getEcosSeriesConfig("ECOS_KR_CONSUMER_SENTIMENT", { cycle: "M", itemCode2: "99988", lookbackPeriods: 18 }),
@@ -134,6 +152,10 @@ export async function collectEcosFactors(tradeDate) {
       usdkrw ||
       kr10y ||
       kr3y ||
+      krCorporateAa || krTreasury3y || krCp91d ||
+      krBaseRate ||
+      krCpi ||
+      krM2 ||
       krExport ||
       krConsumerSentiment ||
       krLeadingIndex ||
@@ -149,6 +171,11 @@ export async function collectEcosFactors(tradeDate) {
       usdkrw_return_1d: usdkrw ? computeReturn(usdkrw.current, usdkrw.previous) : undefined,
       kr_10y_yield: kr10y ? asDecimalPercent(kr10y.current) : undefined,
       kr_3y_yield: kr3y ? asDecimalPercent(kr3y.current) : undefined,
+      kr_credit_spread_aa_minus_3y: krCorporateAa && krTreasury3y ? asDecimalPercent(krCorporateAa.current - krTreasury3y.current) : undefined,
+      kr_cp_91d_rate: krCp91d ? asDecimalPercent(krCp91d.current) : undefined,
+      kr_base_rate: krBaseRate ? asDecimalPercent(krBaseRate.current) : undefined,
+      kr_cpi_yoy: krCpi ? computeReturn(krCpi.current, krCpi.previousYear) : undefined,
+      kr_m2_yoy: krM2 ? computeReturn(krM2.current, krM2.previousYear) : undefined,
       kr_term_spread_10y_3y: kr10y && kr3y ? asDecimalPercent(kr10y.current - kr3y.current) : undefined,
       kr_export_yoy: krExport ? computeReturn(krExport.current, krExport.previousYear) : undefined,
       kr_consumer_sentiment: krConsumerSentiment?.current,

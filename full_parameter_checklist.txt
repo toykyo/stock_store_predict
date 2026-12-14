@@ -408,3 +408,37 @@ Financial data pipeline status
 - DONE: kr_manufacturing_bsi
 - TODO: kr_semiconductor_export_yoy
   - stable ECOS direct source not fixed yet
+
+[2026-09-10 Forex Factory trusted CSV]
+- DONE: user accepts CSV Actual/Forecast as trusted source for event analysis.
+- DONE: 13,469 raw rows committed; UTC range 2024-01-01 through 2026-09-09.
+- DONE: 84 release events mapped (CPI 31, unemployment 32, Fed decision 21).
+- DONE: strict Actual vs Forecast comparison; exact equality is in_line.
+- DONE: FRED outcome backfill preserves events with consensus values.
+- TODO: post-release price reaction evaluation and out-of-sample weight validation.
+- TODO: model feature activation after evaluation; DB import alone is not model activation.
+
+[2026-09-10 Announcement-time signals and stock weight experiments]
+- DONE: expand trusted Forex Factory mapping to 33 US/CN indicators, including separate GDP vintages and CPI units.
+- DONE: 1,049 Actual/Forecast observations; 3 timed releases without both values excluded from signals.
+- DONE: immutable macro_release_observation and 641 macro_release_signal_daily rows (2024-01-02 to 2026-09-03).
+- DONE: UTC availability, KST 15:30 cutoff, actual DB session age, late-revision receipt timestamp.
+- DONE: distinguish event-present from zero surprise; training-only scaling and purged chronological splits.
+- DONE: 10 weight configurations per horizon; 2,651 stocks for 1D and 2,644 stocks for 5D.
+- DONE: 5,295 experimental stock weight records per run, stored with enabled=false; report saved in DB and artifacts.
+- DONE: nightly signal refresh enabled; CSV collector itself remains disabled pending external configuration.
+- DONE: diagnostic price-window exclusions recorded, original prices preserved; tests passed.
+- HOLD: operating model promotion. Validation RMSE did not improve; this is not a production-model ablation.
+- TODO: verify corporate-action adjusted prices, then compare event additions against the real baseline with walk-forward validation.
+- TODO: increase rare-outcome coverage (Fed: 20 in_line, 1 below, 0 above); do not infer above-case weights as proven.
+- TODO: evaluate per-indicator time profiles beyond the initial shared-profile grid and obtain fresh forward validation.
+- REPORT: docs/macro-release-weight-evaluation-2026-09-10.md
+
+[2026-09-10 Abnormal-price exclusion policy]
+- DONE: shared forwardPriceWindow rejects absolute adjacent-session raw-price moves above 31%, missing/nonpositive/nonfinite prices and incomplete windows.
+- DONE: exclude the full 1D/5D target window, including intermediate jumps; do not impute zero or clip extreme returns.
+- DONE: same exclusions for baseline/candidate training and evaluation in the economic-release weight experiment.
+- DONE: persist ticker, prediction date, jump date, horizon, prices, change and reason in macro_release_weight_experiment.report.excludedWindows.
+- DONE: preserve raw DB prices and normal pre-delisting history; current delisting status does not erase all historical rows.
+- TEST: nine release-signal/price-quality tests passed.
+- SCOPE: event-weight experiment only. Production baseline feature/target pipeline still requires a separate integration and rebuild; no active model changed.

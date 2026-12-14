@@ -1,10 +1,16 @@
-import { Pool, type PoolClient } from "pg";
+import { attachMemoryCollectionStatus } from "./memory-catalog-status";
+import { unstable_cache } from "next/cache";
+import { mapVariableCatalog } from "./variable-catalog-mapper";
+﻿import { Pool, type PoolClient } from "pg";
 
 import type {
   CredentialReminderStatus,
   CurrentSectorStockRow,
   EvaluationBackfillStatus,
   MacroTrendDetail,
+  MarketFactorExplorer,
+  NewsIntelligenceBriefing,
+  OperationsStatus,
   MonitoringOverview,
   PredictedSectorStockRow,
   PredictionHistoryDetail,
@@ -31,18 +37,28 @@ function toDateText(value: unknown) {
     return null;
   }
 
-  if (value instanceof Date) {
-    const formatter = new Intl.DateTimeFormat("en-CA", {
+  const formatSeoulDate = (date: Date) => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Seoul",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
-    });
+    }).formatToParts(date);
+    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? "";
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  };
 
-    return formatter.format(value);
+  if (value instanceof Date) {
+    return formatSeoulDate(value);
   }
 
-  return String(value).slice(0, 10);
+  const text = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return text;
+  }
+
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? text.slice(0, 10) : formatSeoulDate(parsed);
 }
 
 function toNumber(value: unknown) {
@@ -183,18 +199,18 @@ const STOCK_FINANCIAL_REASON_FALLBACK_SQL = `
        and coalesce(fa.weak_retained_earnings_flag, 0) = 0
        and coalesce(fa.long_operating_cycle_flag, 0) = 0
        and coalesce(fa.financial_judgement, '') = 'pass'
-      then '주요 재무 경고 없음'
+      then '二쇱슂 ?щТ 寃쎄퀬 ?놁쓬'
       else concat_ws(', ',
-        case when coalesce(fa.low_interest_coverage_flag, 0) = 1 then '이자보상배율 부족' end,
-        case when coalesce(fa.high_debt_ratio_flag, 0) = 1 then '부채비율 높음' end,
-        case when coalesce(fa.low_current_ratio_flag, 0) = 1 then '유동비율 낮음' end,
-        case when coalesce(fa.low_quick_ratio_flag, 0) = 1 then '당좌비율 낮음' end,
-        case when coalesce(fa.weak_retained_earnings_flag, 0) = 1 then '누적 이익여력 취약' end,
-        case when coalesce(fa.long_operating_cycle_flag, 0) = 1 then '영업주기 장기' end,
+        case when coalesce(fa.low_interest_coverage_flag, 0) = 1 then '?댁옄蹂댁긽諛곗쑉 遺議? end,
+        case when coalesce(fa.high_debt_ratio_flag, 0) = 1 then '遺梨꾨퉬???믪쓬' end,
+        case when coalesce(fa.low_current_ratio_flag, 0) = 1 then '?좊룞鍮꾩쑉 ??쓬' end,
+        case when coalesce(fa.low_quick_ratio_flag, 0) = 1 then '?뱀쥖鍮꾩쑉 ??쓬' end,
+        case when coalesce(fa.weak_retained_earnings_flag, 0) = 1 then '?꾩쟻 ?댁씡?щ젰 痍⑥빟' end,
+        case when coalesce(fa.long_operating_cycle_flag, 0) = 1 then '?곸뾽二쇨린 ?κ린' end,
         case
           when coalesce(fa.financial_judgement, '') in ('review', 'reject')
            and coalesce(fa.profitability_quality_score, 100) < 45
-          then '수익성 추가 확인 필요'
+          then '?섏씡??異붽? ?뺤씤 ?꾩슂'
         end
       )
     end
@@ -267,7 +283,7 @@ function getCurrentPolicies() {
       policyKey: "stock_filter_v2",
       label: "Stock filter",
       value: "Liquidity + cap + price + coverage",
-      note: "20D avg trading value >= 5억, market cap >= 300억, close >= 1000, coverage >= 80%.",
+      note: "20D avg trading value >= 5?? market cap >= 300?? close >= 1000, coverage >= 80%.",
     },
     {
       scope: "service" as const,
@@ -582,6 +598,278 @@ export async function getMacroTrendDetail(): Promise<MacroTrendDetail> {
   }
 }
 
+export async function getMarketFactorExplorer(): Promise<MarketFactorExplorer> {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required for market factor explorer.");
+  }
+
+  const client = await getPool().connect();
+  try {
+    const result = await client.query(`
+      select
+        f.trade_date,
+        m.kospi_close,
+        m.kosdaq_close,
+        f.usdkrw_close,
+        f.dxy_close,
+        f.kr_3y_yield,
+        f.kr_10y_yield,
+        f.kr_base_rate,
+        f.us_2y_yield,
+        f.us_10y_yield,
+        f.wti_close,
+        f.brent_close,
+        f.gold_close,
+        f.copper_close,
+        f.china_proxy_close,
+        f.china_usdcny_close,
+        f.scfi_close,
+        f.vix_close,
+        f.us_high_yield_spread,
+        f.us_10y_breakeven_inflation,
+        f.us_10y_real_yield,
+        f.kr_credit_spread_aa_minus_3y,
+        f.kr_cp_91d_rate,
+        f.kr_export_yoy,
+        f.kr_consumer_sentiment,
+        f.kr_leading_index_cycle,
+        f.kr_unemployment_rate,
+        f.kr_manufacturing_bsi,
+        f.us_fed_funds_rate,
+        f.us_cpi_yoy,
+        f.us_unemployment_rate,
+        f.us_consumer_sentiment
+      from macro_feature_daily f
+      join market_daily_factors m on m.trade_date = f.trade_date
+      order by f.trade_date asc
+    `);
+
+    const history = result.rows.map((row) => ({
+      tradeDate: toDateText(row.trade_date) ?? "",
+      kospiClose: toNumber(row.kospi_close),
+      kosdaqClose: toNumber(row.kosdaq_close),
+      usdkrwClose: toNumber(row.usdkrw_close),
+      dxyClose: toNumber(row.dxy_close),
+      kr3yYield: toNumber(row.kr_3y_yield),
+      kr10yYield: toNumber(row.kr_10y_yield),
+      krBaseRate: toNumber(row.kr_base_rate),
+      us2yYield: toNumber(row.us_2y_yield),
+      us10yYield: toNumber(row.us_10y_yield),
+      wtiClose: toNumber(row.wti_close),
+      brentClose: toNumber(row.brent_close),
+      goldClose: toNumber(row.gold_close),
+      copperClose: toNumber(row.copper_close),
+      chinaProxyClose: toNumber(row.china_proxy_close),
+      chinaUsdcnyClose: toNumber(row.china_usdcny_close),
+      scfiClose: toNumber(row.scfi_close),
+      vixClose: toNumber(row.vix_close),
+      usHighYieldSpread: toNumber(row.us_high_yield_spread),
+      usBreakevenInflation: toNumber(row.us_10y_breakeven_inflation),
+      usRealYield: toNumber(row.us_10y_real_yield),
+      krCreditSpread: toNumber(row.kr_credit_spread_aa_minus_3y),
+      krCp91dRate: toNumber(row.kr_cp_91d_rate),
+      krExportYoy: toNumber(row.kr_export_yoy),
+      krConsumerSentiment: toNumber(row.kr_consumer_sentiment),
+      krLeadingIndex: toNumber(row.kr_leading_index_cycle),
+      krUnemploymentRate: toNumber(row.kr_unemployment_rate),
+      krManufacturingBsi: toNumber(row.kr_manufacturing_bsi),
+      usFedFundsRate: toNumber(row.us_fed_funds_rate),
+      usCpiYoy: toNumber(row.us_cpi_yoy),
+      usUnemploymentRate: toNumber(row.us_unemployment_rate),
+      usConsumerSentiment: toNumber(row.us_consumer_sentiment),
+    })).filter((row) => Boolean(row.tradeDate));
+
+    return { latestTradeDate: history.at(-1)?.tradeDate ?? null, history };
+  } finally {
+    client.release();
+  }
+}
+
+export async function getOperationsStatus(): Promise<OperationsStatus> {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required for operations status.");
+  }
+
+  const client = await getPool().connect();
+  try {
+    const [modelsResult, runsResult, sourceResult] = await Promise.all([
+      client.query(`
+        select
+          model_version, model_type, trained_from, trained_to, created_at, metadata,
+          case
+            when model_type = 'sector' then (
+              select max(prediction_date) from sector_prediction_daily p where p.model_version = model_registry.model_version
+            )
+            else (
+              select max(prediction_date) from stock_prediction_daily p where p.model_version = model_registry.model_version
+            )
+          end as latest_prediction_date
+        from model_registry
+        where status = 'active'
+        order by model_type, created_at desc
+      `),
+      client.query(`
+        select
+          r.run_id, r.mode, r.trade_date, r.started_at, r.finished_at, r.status, r.step_count, r.notes,
+          coalesce(json_agg(json_build_object(
+            'name', s.step_name, 'status', s.status, 'startedAt', s.started_at, 'finishedAt', s.finished_at, 'notes', s.notes
+          ) order by s.step_order) filter (where s.step_name is not null), '[]'::json) as steps
+        from batch_run_log r
+        left join batch_step_log s on s.run_id = r.run_id
+        group by r.run_id
+        order by r.started_at desc
+        limit 12
+      `),
+      client.query(`
+        select * from (
+          select 1 as sort_order, 'Stock prices' as label, max(trade_date) as latest_date, count(*)::integer as row_count from stock_daily_snapshot
+          union all select 2, 'Macro features', max(trade_date), count(*)::integer from macro_feature_daily
+          union all select 3, 'DART financials', max(disclosed_at::date), count(*)::integer from stock_financial_ratio_snapshot
+          union all select 4, 'Foreign ownership', max(trade_date), count(*)::integer from stock_foreign_ownership_daily
+          union all select 5, 'Short sale', max(trade_date), count(*)::integer from stock_short_sale_daily
+          union all select 6, 'Theme components', max(query_date), count(*)::integer from theme_component_snapshot
+        ) sources
+        order by sort_order
+      `),
+    ]);
+
+    const models = modelsResult.rows.map((row) => {
+      const metadata = (row.metadata ?? {}) as Record<string, unknown>;
+      const metrics = (metadata.metrics ?? {}) as Record<string, unknown>;
+      return {
+        modelVersion: String(row.model_version), modelType: String(row.model_type),
+        trainedFrom: toDateText(row.trained_from), trainedTo: toDateText(row.trained_to),
+        latestPredictionDate: toDateText(row.latest_prediction_date),
+        createdAt: new Date(String(row.created_at)).toISOString(), algorithm: String(metadata.algorithm ?? "unknown"),
+        featureCount: Array.isArray(metadata.featureNames) ? metadata.featureNames.length : 0,
+        accuracy: toNumber(metrics.accuracy), auc: toNumber(metrics.auc),
+        topBucketHitRatio: toNumber(metrics.topBucketHitRatio), topBucketAvgExcess: toNumber(metrics.topBucketAvgExcess),
+        featureInfluences: toFeatureInfluences(metadata),
+      };
+    });
+
+    return {
+      models,
+      runs: runsResult.rows.map((row) => ({
+        runId: String(row.run_id), mode: String(row.mode), tradeDate: toDateText(row.trade_date),
+        startedAt: row.started_at ? new Date(String(row.started_at)).toISOString() : null,
+        finishedAt: row.finished_at ? new Date(String(row.finished_at)).toISOString() : null,
+        status: String(row.status), stepCount: Number(row.step_count), notes: row.notes ? String(row.notes) : null,
+        steps: Array.isArray(row.steps) ? row.steps.map((step) => ({
+          name: String(step.name), status: String(step.status),
+          startedAt: step.startedAt ? new Date(String(step.startedAt)).toISOString() : null,
+          finishedAt: step.finishedAt ? new Date(String(step.finishedAt)).toISOString() : null,
+          notes: step.notes ? String(step.notes) : null,
+        })) : [],
+      })),
+      sources: sourceResult.rows.map((row) => ({ label: String(row.label), latestDate: toDateText(row.latest_date), rowCount: Number(row.row_count) })),
+      modelExecutionEnabled: process.env.MODEL_OPERATION_EXECUTION_ENABLED === "true",
+    };
+  } finally {
+    client.release();
+  }
+}
+
+export async function getNewsIntelligenceBriefing(requestedDate?: string): Promise<NewsIntelligenceBriefing> {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required for news intelligence.");
+  }
+
+  const client = await getPool().connect();
+  try {
+    const availableDatesResult = await client.query(`
+      select distinct topic_date
+      from economic_news_topic
+      where topic_date >= current_date - interval '3 years'
+      order by topic_date desc
+    `);
+    const availableDates = availableDatesResult.rows.map((row) => toDateText(row.topic_date)).filter((value): value is string => Boolean(value));
+    const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(requestedDate ?? "")) && availableDates.includes(String(requestedDate))
+      ? String(requestedDate)
+      : (availableDates[0] ?? null);
+    if (!selectedDate) {
+      return { enabled: process.env.NEWS_INTELLIGENCE_ENABLED === "true", selectedDate: null, availableDates: [], topics: [], predictedStocks: [], watchlistStocks: [] };
+    }
+
+    const [topicsResult, relationResult] = await Promise.all([
+      client.query(`
+        select
+          t.topic_id, t.topic_date, t.title, t.summary, t.title_ko, t.summary_ko, t.event_stage, t.source_count, t.confidence,
+          coalesce((
+            select json_agg(json_build_object('sourceName', a.source_name, 'sourceUrl', a.source_url) order by a.published_at desc nulls last)
+            from economic_news_topic_article ta
+            join economic_news_article a on a.article_id = ta.article_id
+            where ta.topic_id = t.topic_id
+          ), '[]'::json) as source_links,
+          coalesce(json_agg(json_build_object(
+            'factorKey', i.factor_key, 'direction', i.direction, 'expectedStartDays', i.expected_start_days,
+            'expectedPeakDays', i.expected_peak_days, 'expectedDurationDays', i.expected_duration_days,
+            'triggerCondition', i.trigger_condition, 'rationale', i.rationale, 'confidence', i.confidence
+          ) order by i.confidence desc nulls last) filter (where i.factor_key is not null), '[]'::json) as impacts
+        from economic_news_topic t
+        left join economic_news_factor_impact i on i.topic_id = t.topic_id
+        where t.topic_date = $1::date
+        group by t.topic_id
+        order by t.topic_date desc, t.created_at desc, t.confidence desc nulls last
+        limit 50
+      `, [selectedDate]),
+      client.query(`
+        with latest_prediction as (
+          select model_version, max(prediction_date) as prediction_date
+          from stock_prediction_daily
+          where model_version = (
+            select model_version from model_registry where model_type = 'stock' and status = 'active' order by created_at desc limit 1
+          )
+          group by model_version
+        )
+        select
+          a.topic_id, t.title as topic_title, a.ticker, m.name_kr, a.attention_type, a.relevance_score, a.impact_direction, a.impact_strength, a.rationale,
+          p.rank as prediction_rank, p.probability as prediction_probability
+        from economic_news_stock_attention a
+        join economic_news_topic t on t.topic_id = a.topic_id
+        join stock_master m on m.ticker = a.ticker
+        left join latest_prediction lp on true
+        left join stock_prediction_daily p
+          on p.model_version = lp.model_version
+         and p.prediction_date = lp.prediction_date
+         and p.ticker = a.ticker
+        where t.topic_date = $1::date
+          and a.impact_strength is not null
+        order by t.topic_date desc, t.created_at desc, (a.impact_strength is not null) desc,
+                 a.impact_strength desc nulls last, a.relevance_score desc nulls last
+        limit 80
+      `, [selectedDate]),
+    ]);
+
+    const relations = relationResult.rows.map((row) => ({
+      topicId: Number(row.topic_id), topicTitle: String(row.topic_title), ticker: String(row.ticker), name: String(row.name_kr),
+      attentionType: String(row.attention_type), relevanceScore: toNumber(row.relevance_score), impactDirection: String(row.impact_direction ?? "neutral"), impactStrength: toNumber(row.impact_strength), rationale: String(row.rationale),
+      predictionRank: row.prediction_rank === null ? null : Number(row.prediction_rank), predictionProbability: toNumber(row.prediction_probability),
+    }));
+
+    return {
+      enabled: process.env.NEWS_INTELLIGENCE_ENABLED === "true",
+      selectedDate,
+      availableDates,
+      topics: topicsResult.rows.map((row) => ({
+        topicId: Number(row.topic_id), topicDate: toDateText(row.topic_date), title: String(row.title), summary: String(row.summary), titleKo: row.title_ko ? String(row.title_ko) : null, summaryKo: row.summary_ko ? String(row.summary_ko) : null,
+        eventStage: String(row.event_stage), sourceCount: Number(row.source_count), confidence: toNumber(row.confidence),
+        sourceLinks: Array.isArray(row.source_links) ? row.source_links.map((link) => ({ sourceName: String(link.sourceName), sourceUrl: String(link.sourceUrl) })) : [],
+        impacts: Array.isArray(row.impacts) ? row.impacts.map((impact) => ({
+          factorKey: String(impact.factorKey), direction: String(impact.direction), expectedStartDays: Number(impact.expectedStartDays ?? 0),
+          expectedPeakDays: impact.expectedPeakDays === null ? null : Number(impact.expectedPeakDays),
+          expectedDurationDays: impact.expectedDurationDays === null ? null : Number(impact.expectedDurationDays),
+          triggerCondition: impact.triggerCondition ? String(impact.triggerCondition) : null, rationale: String(impact.rationale), confidence: toNumber(impact.confidence),
+        })) : [],
+      })),
+      predictedStocks: relations.filter((row) => row.attentionType === "prediction_support"),
+      watchlistStocks: relations.filter((row) => row.attentionType === "watchlist"),
+    };
+  } finally {
+    client.release();
+  }
+}
+
 export async function getMonitoringOverview(requestedSectorCode: string | null = null): Promise<MonitoringOverview> {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is required for monitoring.");
@@ -615,7 +903,20 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
           ) as latest_prediction_run_at
       `),
       client.query(`
-        select model_version, model_type, trained_from, trained_to, created_at, metadata
+        select
+          model_version, model_type, trained_from, trained_to, created_at, metadata,
+          case
+            when model_type = 'sector' then (
+              select max(prediction_date)
+              from sector_prediction_daily p
+              where p.model_version = model_registry.model_version
+            )
+            else (
+              select max(prediction_date)
+              from stock_prediction_daily p
+              where p.model_version = model_registry.model_version
+            )
+          end as latest_prediction_date
         from model_registry
         where status = 'active'
         order by model_type, created_at desc
@@ -633,6 +934,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         modelType: String(row.model_type),
         trainedFrom: toDateText(row.trained_from),
         trainedTo: toDateText(row.trained_to),
+        latestPredictionDate: toDateText(row.latest_prediction_date),
         createdAt: new Date(String(row.created_at)).toISOString(),
         algorithm: String(metadata.algorithm ?? "unknown"),
         featureCount: Array.isArray(metadata.featureNames) ? metadata.featureNames.length : 0,
@@ -646,6 +948,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
 
     const activeSectorModelVersion = activeModels.find((entry) => entry.modelType === "sector")?.modelVersion ?? null;
     const activeStockModelVersion = activeModels.find((entry) => entry.modelType === "stock")?.modelVersion ?? null;
+    const activeStockOneDayModelVersion = activeModels.find((entry) => entry.modelType === "stock_1d")?.modelVersion ?? null;
     const currentPolicies = getCurrentPolicies();
     const credentialReminder = getKiwoomCredentialReminderStatus();
     const evaluationBackfillStatus = await getEvaluationBackfillStatus(client, activeModels);
@@ -890,6 +1193,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
             p.ticker,
             m.name_kr,
             m.kiwoom_up_name,
+            nim.industry_name as naver_industry_name,
             p.sector_name,
             p.probability,
             p.rank,
@@ -917,18 +1221,25 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
           from stock_prediction_daily p
           join latest l on l.prediction_date = p.prediction_date
           join stock_master m on m.ticker = p.ticker
+          left join stock_naver_industry_membership nim
+            on nim.ticker = p.ticker
+           and nim.collected_at = (select max(collected_at) from stock_naver_industry_membership)
           left join stock_feature_daily f
             on f.trade_date = p.prediction_date
            and f.ticker = p.ticker
           left join stock_financial_asof_daily fa
             on fa.trade_date = p.prediction_date
            and fa.ticker = p.ticker
+          left join stock_prediction_daily p1
+            on p1.prediction_date = p.prediction_date
+           and p1.ticker = p.ticker
+           and p1.model_version = $2
           left join previous prev
             on prev.ticker = p.ticker
           where p.model_version = $1
           order by p.rank
         `,
-        [activeStockModelVersion],
+        [activeStockModelVersion, activeStockOneDayModelVersion],
       )
       : { rows: [] };
 
@@ -969,9 +1280,16 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
            and sp.entity_key = e.entity_key
            and sp.model_version = e.model_version
           group by e.prediction_date, e.entity_type, e.model_version
+        ), cumulative as (
+          select r.*,
+            sum(r.hit_count) over (partition by r.entity_type, r.model_version) as cumulative_hit_count,
+            sum(r.total_count) over (partition by r.entity_type, r.model_version) as cumulative_total_count,
+            count(*) over (partition by r.entity_type, r.model_version) as evaluated_days,
+            exp(sum(ln(greatest(0.0001, 1 + coalesce(r.avg_excess_return, 0)))) over (partition by r.entity_type, r.model_version)) - 1 as cumulative_strategy_return
+          from ranked_eval r
         )
-        select *
-        from ranked_eval
+        select *, case when cumulative_total_count > 0 then cumulative_hit_count::numeric / cumulative_total_count else 0 end as cumulative_hit_ratio
+        from cumulative
         order by prediction_date desc, entity_type
         limit 20
       `,
@@ -980,7 +1298,28 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
 
     const predictionHistoryResult = await client.query(
       `
-        with sector_history as (
+        with recent_dates as (
+          select prediction_date
+          from (
+            select p.prediction_date
+            from sector_prediction_daily p
+            join model_registry m on m.model_version = p.model_version
+            where m.model_type = 'sector'
+              and p.rank <= 5
+              and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
+            union
+            select p.prediction_date
+            from stock_prediction_daily p
+            join model_registry m on m.model_version = p.model_version
+            where m.model_type in ('stock', 'stock_1d')
+              and p.rank <= 20
+              and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
+          ) candidates
+          group by prediction_date
+          order by prediction_date desc
+          limit 30
+        ),
+        sector_history as (
           select
             p.prediction_date,
             'sector'::varchar as entity_type,
@@ -988,11 +1327,17 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
             p.sector_name as display_name,
             p.sector_name,
             p.model_version,
+            m.created_at as model_created_at,
             p.rank as predicted_rank,
-            p.probability as predicted_probability
+            p.probability as predicted_probability,
+            p.expected_return,
+            5::integer as horizon_days
           from sector_prediction_daily p
-          where p.model_version = $1
+          join model_registry m on m.model_version = p.model_version
+          join recent_dates d on d.prediction_date = p.prediction_date
+          where m.model_type = 'sector'
             and p.rank <= 5
+            and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
         ),
         stock_history as (
           select
@@ -1002,17 +1347,55 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
             coalesce(m.name_kr, p.ticker) as display_name,
             p.sector_name,
             p.model_version,
+            mr.created_at as model_created_at,
             p.rank as predicted_rank,
-            p.probability as predicted_probability
+            p.probability as predicted_probability,
+            p.expected_return,
+            5::integer as horizon_days
           from stock_prediction_daily p
           left join stock_master m on m.ticker = p.ticker
-          where p.model_version = $2
+          join model_registry mr on mr.model_version = p.model_version
+          join recent_dates d on d.prediction_date = p.prediction_date
+          where mr.model_type = 'stock'
             and p.rank <= 20
+            and p.prediction_date >= coalesce(mr.trained_to, p.prediction_date)
+        ),
+        stock_one_day_history as (
+          select
+            p.prediction_date,
+            'stock_1d'::varchar as entity_type,
+            p.ticker as entity_key,
+            coalesce(m.name_kr, p.ticker) as display_name,
+            p.sector_name,
+            p.model_version,
+            mr.created_at as model_created_at,
+            p.rank as predicted_rank,
+            p.probability as predicted_probability,
+            p.expected_return,
+            1::integer as horizon_days
+          from stock_prediction_daily p
+          left join stock_master m on m.ticker = p.ticker
+          join model_registry mr on mr.model_version = p.model_version
+          join recent_dates d on d.prediction_date = p.prediction_date
+          where mr.model_type = 'stock_1d'
+            and p.rank <= 20
+            and p.prediction_date >= coalesce(mr.trained_to, p.prediction_date)
         ),
         combined as (
           select * from sector_history
           union all
           select * from stock_history
+          union all
+          select * from stock_one_day_history
+        ),
+        deduplicated as (
+          select
+            *,
+            row_number() over (
+              partition by prediction_date, entity_type, entity_key
+              order by model_created_at desc, model_version desc
+            ) as model_rank
+          from combined
         )
         select
           c.prediction_date,
@@ -1023,30 +1406,35 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
           c.model_version,
           c.predicted_rank,
           c.predicted_probability,
-          e.actual_return_5d as actual_excess_return_5d,
+          c.expected_return,
+          c.horizon_days,
+          case when c.horizon_days = 1 then e.actual_return_1d else e.actual_return_5d end as actual_return,
           e.hit_flag
-        from combined c
+        from deduplicated c
         left join prediction_evaluation_daily e
           on e.prediction_date = c.prediction_date
          and e.entity_type = c.entity_type
          and e.entity_key = c.entity_key
          and e.model_version = c.model_version
+        where c.model_rank = 1
         order by c.prediction_date desc, c.entity_type, c.predicted_rank
-        limit 24
+        limit 60
       `,
-      [activeSectorModelVersion, activeStockModelVersion],
+      [],
     );
 
     const predictionHistory: PredictionHistoryRow[] = predictionHistoryResult.rows.map((row) => ({
       predictionDate: toDateText(row.prediction_date),
-      entityType: String(row.entity_type) === "sector" ? "sector" : "stock",
+      entityType: String(row.entity_type) === "sector" ? "sector" : String(row.entity_type) === "stock_1d" ? "stock_1d" : "stock",
+      horizonDays: Number(row.horizon_days) === 1 ? 1 : 5,
       entityKey: String(row.entity_key),
       displayName: String(row.display_name),
       sectorName: row.sector_name ? String(row.sector_name) : null,
       modelVersion: String(row.model_version),
       predictedRank: Number(row.predicted_rank),
       predictedProbability: Number(row.predicted_probability),
-      actualExcessReturn5d: toNumber(row.actual_excess_return_5d),
+      expectedReturn: toNumber(row.expected_return),
+      actualReturn: toNumber(row.actual_return),
       hitFlag: row.hit_flag === null ? null : Number(row.hit_flag),
       evaluated: row.hit_flag !== null,
     }));
@@ -1056,8 +1444,10 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
       ticker: String(row.ticker),
       name: String(row.name_kr),
       sectorName: row.sector_name ? String(row.sector_name) : null,
-      industryName: row.kiwoom_up_name ? String(row.kiwoom_up_name) : null,
+      industryName: row.naver_industry_name ? String(row.naver_industry_name) : null,
       probability: Number(row.probability),
+      oneDayProbability: toNumber(row.one_day_probability),
+      oneDayRank: row.one_day_rank === null ? null : Number(row.one_day_rank),
       rank: Number(row.rank),
       strategyType: row.strategy_type ? String(row.strategy_type) : null,
       strategyRank: row.strategy_rank === null ? null : Number(row.strategy_rank),
@@ -1109,7 +1499,7 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
       selectedSectorName: effectiveSelectedSectorName,
       currentSectors,
       topSectors,
-      topStocks: allTopStocks.slice(0, 20),
+      topStocks: allTopStocks,
       trendStocks,
       reboundStocks,
       neutralStocks,
@@ -1123,6 +1513,9 @@ export async function getMonitoringOverview(requestedSectorCode: string | null =
         hitRatio: Number(row.total_count ?? 0) > 0 ? Number(row.hit_count ?? 0) / Number(row.total_count) : 0,
         avgExcessReturn: toNumber(row.avg_excess_return),
         avgProbability: toNumber(row.avg_probability),
+        cumulativeHitRatio: Number(row.cumulative_hit_ratio ?? 0),
+        cumulativeStrategyReturn: toNumber(row.cumulative_strategy_return),
+        evaluatedDays: Number(row.evaluated_days ?? 0),
       })),
       predictionHistory,
       currentPolicies,
@@ -1450,7 +1843,7 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
       select model_version, model_type
       from model_registry
       where status = 'active'
-        and model_type in ('sector', 'stock')
+        and model_type in ('sector', 'stock', 'stock_1d')
       order by model_type, created_at desc
     `);
 
@@ -1459,6 +1852,9 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
       : null;
     const activeStockModelVersion = modelResult.rows.find((row) => String(row.model_type) === "stock")?.model_version
       ? String(modelResult.rows.find((row) => String(row.model_type) === "stock")?.model_version)
+      : null;
+    const activeStockOneDayModelVersion = modelResult.rows.find((row) => String(row.model_type) === "stock_1d")?.model_version
+      ? String(modelResult.rows.find((row) => String(row.model_type) === "stock_1d")?.model_version)
       : null;
 
     const [seriesResult, rowsResult, diagnosticsResult, availableDatesResult] = await Promise.all([
@@ -1514,7 +1910,29 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
       ),
       client.query(
         `
-          with sector_history as (
+          with recent_dates as (
+            select prediction_date
+            from (
+              select p.prediction_date
+              from sector_prediction_daily p
+              join model_registry m on m.model_version = p.model_version
+              where m.model_type = 'sector'
+                and p.rank <= 5
+                and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
+              union
+              select p.prediction_date
+              from stock_prediction_daily p
+              join model_registry m on m.model_version = p.model_version
+              where m.model_type in ('stock', 'stock_1d')
+                and p.rank <= 20
+                and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
+            ) candidates
+            where ($1::date is null or prediction_date = $1::date)
+            group by prediction_date
+            order by prediction_date desc
+            limit 180
+          ),
+          sector_history as (
             select
               p.prediction_date,
               'sector'::varchar as entity_type,
@@ -1522,11 +1940,17 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
               p.sector_name as display_name,
               p.sector_name,
               p.model_version,
+              m.created_at as model_created_at,
               p.rank as predicted_rank,
-              p.probability as predicted_probability
+              p.probability as predicted_probability,
+              p.expected_return,
+              5::integer as horizon_days
             from sector_prediction_daily p
-            where p.model_version = $1
+            join model_registry m on m.model_version = p.model_version
+            join recent_dates d on d.prediction_date = p.prediction_date
+            where m.model_type = 'sector'
               and p.rank <= 5
+              and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
           ),
           stock_history as (
             select
@@ -1536,17 +1960,55 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
               coalesce(m.name_kr, p.ticker) as display_name,
               p.sector_name,
               p.model_version,
+              mr.created_at as model_created_at,
               p.rank as predicted_rank,
-              p.probability as predicted_probability
+              p.probability as predicted_probability,
+              p.expected_return,
+              5::integer as horizon_days
             from stock_prediction_daily p
             left join stock_master m on m.ticker = p.ticker
-            where p.model_version = $2
+            join model_registry mr on mr.model_version = p.model_version
+            join recent_dates d on d.prediction_date = p.prediction_date
+            where mr.model_type = 'stock'
               and p.rank <= 20
+              and p.prediction_date >= coalesce(mr.trained_to, p.prediction_date)
+          ),
+          stock_one_day_history as (
+            select
+              p.prediction_date,
+              'stock_1d'::varchar as entity_type,
+              p.ticker as entity_key,
+              coalesce(m.name_kr, p.ticker) as display_name,
+              p.sector_name,
+              p.model_version,
+              mr.created_at as model_created_at,
+              p.rank as predicted_rank,
+              p.probability as predicted_probability,
+              p.expected_return,
+              1::integer as horizon_days
+            from stock_prediction_daily p
+            left join stock_master m on m.ticker = p.ticker
+            join model_registry mr on mr.model_version = p.model_version
+            join recent_dates d on d.prediction_date = p.prediction_date
+            where mr.model_type = 'stock_1d'
+              and p.rank <= 20
+              and p.prediction_date >= coalesce(mr.trained_to, p.prediction_date)
           ),
           combined as (
             select * from sector_history
             union all
             select * from stock_history
+            union all
+            select * from stock_one_day_history
+          ),
+          deduplicated as (
+            select
+              *,
+              row_number() over (
+                partition by prediction_date, entity_type, entity_key
+                order by model_created_at desc, model_version desc
+              ) as model_rank
+            from combined
           )
           select
             c.prediction_date,
@@ -1557,37 +2019,52 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
             c.model_version,
             c.predicted_rank,
             c.predicted_probability,
-            e.actual_return_5d as actual_excess_return_5d,
+            c.expected_return,
+            c.horizon_days,
+            case when c.horizon_days = 1 then e.actual_return_1d else e.actual_return_5d end as actual_return,
             e.hit_flag
-          from combined c
+          from deduplicated c
           left join prediction_evaluation_daily e
             on e.prediction_date = c.prediction_date
            and e.entity_type = c.entity_type
            and e.entity_key = c.entity_key
            and e.model_version = c.model_version
-          where ($3::date is null or c.prediction_date = $3::date)
+          where c.model_rank = 1
           order by c.prediction_date desc, c.entity_type, c.predicted_rank
           limit 400
         `,
-        [activeSectorModelVersion, activeStockModelVersion, normalizedPredictionDate],
+          [normalizedPredictionDate],
       ),
       client.query(
         `
           with available_dates as (
-            select prediction_date
-            from sector_prediction_daily
-            where model_version = $1
+            select p.prediction_date
+            from sector_prediction_daily p
+            join model_registry m on m.model_version = p.model_version
+            where m.model_type = 'sector'
+              and p.rank <= 5
+              and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
             union
-            select prediction_date
-            from stock_prediction_daily
-            where model_version = $2
+            select p.prediction_date
+            from stock_prediction_daily p
+            join model_registry m on m.model_version = p.model_version
+            where m.model_type = 'stock'
+              and p.rank <= 20
+              and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
+            union
+            select p.prediction_date
+            from stock_prediction_daily p
+            join model_registry m on m.model_version = p.model_version
+            where m.model_type = 'stock_1d'
+              and p.rank <= 20
+              and p.prediction_date >= coalesce(m.trained_to, p.prediction_date)
           )
           select prediction_date
           from available_dates
           order by prediction_date desc
           limit 180
         `,
-        [activeSectorModelVersion, activeStockModelVersion],
+        [],
       ),
       client.query(
         `
@@ -1734,14 +2211,16 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
 
     const rows: PredictionHistoryRow[] = rowsResult.rows.map((row) => ({
       predictionDate: toDateText(row.prediction_date),
-      entityType: String(row.entity_type) === "sector" ? "sector" : "stock",
+      entityType: String(row.entity_type) === "sector" ? "sector" : String(row.entity_type) === "stock_1d" ? "stock_1d" : "stock",
+      horizonDays: Number(row.horizon_days) === 1 ? 1 : 5,
       entityKey: String(row.entity_key),
       displayName: String(row.display_name),
       sectorName: row.sector_name ? String(row.sector_name) : null,
       modelVersion: String(row.model_version),
       predictedRank: Number(row.predicted_rank),
       predictedProbability: Number(row.predicted_probability),
-      actualExcessReturn5d: toNumber(row.actual_excess_return_5d),
+      expectedReturn: toNumber(row.expected_return),
+      actualReturn: toNumber(row.actual_return),
       hitFlag: row.hit_flag === null ? null : Number(row.hit_flag),
       evaluated: row.hit_flag !== null,
     }));
@@ -1785,6 +2264,7 @@ export async function getPredictionHistoryDetail(selectedPredictionDate: string 
     return {
       activeSectorModelVersion,
       activeStockModelVersion,
+      activeStockOneDayModelVersion,
       sectorSeries,
       stockSeries,
       rows,
@@ -2083,4 +2563,545 @@ export async function getStockDetail(ticker: string) {
   } finally {
     client.release();
   }
+}
+
+export async function getNaverIndustrySelection() {
+  const client = await getPool().connect();
+  try {
+    await client.query("set local statement_timeout = '8000ms'");
+    const result = await client.query(`
+      with latest_membership as (
+        select ticker, industry_no, industry_name
+        from stock_naver_industry_membership
+        where collected_at = (select max(collected_at) from stock_naver_industry_membership)
+      ), latest_financial as (
+        select distinct on (ticker) ticker, pre_filter_status, operating_margin, net_margin, roe, earnings_yield, balance_sheet_quality_score, profitability_quality_score, valuation_score, financial_risk_score
+        from stock_financial_asof_daily
+        order by ticker, trade_date desc
+      ), latest_prediction as (
+        select distinct on (ticker) ticker, probability, model_version, prediction_date
+        from stock_prediction_daily
+        order by ticker, prediction_date desc
+      )
+      select lm.industry_no, lm.industry_name, lm.ticker, coalesce(sm.name_kr,lm.ticker) as name,
+             lf.pre_filter_status, lf.operating_margin, lf.net_margin, lf.roe, lf.earnings_yield,
+             lf.balance_sheet_quality_score, lf.profitability_quality_score, lf.valuation_score, lf.financial_risk_score,
+             lp.probability, lp.model_version, lp.prediction_date
+      from latest_membership lm
+      join stock_master sm on sm.ticker = lm.ticker
+      join latest_financial lf on lf.ticker = lm.ticker
+      left join latest_prediction lp on lp.ticker = lm.ticker
+      where coalesce(lf.pre_filter_status,'') = 'pass'
+        and coalesce(lf.operating_margin,0) > 0
+        and coalesce(lf.net_margin,0) > 0
+        and coalesce(lf.roe,0) > 0
+        and coalesce(lf.earnings_yield,0) > 0
+      order by lm.industry_no, lp.probability desc nulls last, lm.ticker
+    `);
+    return result.rows.map((row) => ({ industryNo: Number(row.industry_no), industryName: String(row.industry_name), ticker: String(row.ticker), name: String(row.name), probability: row.probability === null ? null : Number(row.probability), modelVersion: row.model_version ? String(row.model_version) : null, predictionDate: toDateText(row.prediction_date), financialRiskScore: toNumber(row.financial_risk_score) }));
+  } finally { client.release(); }
+}
+
+export async function getHomeIndustryOverview() {
+  const client = await getPool().connect();
+  try {
+    const result = await client.query(`
+      with latest as (
+        select max(trade_date) trade_date from industry_selected_stock_daily
+      ), latest_models as (
+        select distinct on ((metadata->>'ticker'),model_type)
+          metadata->>'ticker' ticker, model_type, model_version
+        from model_registry
+        where model_type in ('stock_1d','stock','stock_20d','stock_60d')
+          and metadata->>'ticker' is not null
+        order by (metadata->>'ticker'),model_type,created_at desc
+      ), predictions as (
+        select distinct on (ticker, horizon_days)
+          p.ticker, p.horizon_days, p.probability, p.prediction_date, p.target_date, p.model_version
+        from individual_stock_model_prediction_daily p
+        join latest_models lm on lm.model_version=p.model_version
+        order by p.ticker, p.horizon_days, p.prediction_date desc, p.created_at desc
+      ), selected_tickers as (
+        select distinct i.ticker from industry_selected_stock_daily i join latest l on l.trade_date=i.trade_date
+      ), ${adjustedTradePriceCtes("stock_daily_snapshot s join selected_tickers t on t.ticker=s.ticker")},
+      latest_adjusted as (
+        select distinct on (ticker) ticker, adjusted_close, trade_date
+        from adjusted_traded_prices order by ticker, trade_date desc
+      )
+      select i.naver_sector, m.ticker, m.name_kr, i.selection_rank, px.adjusted_close close_price, px.trade_date,
+        (select coalesce(json_agg(h.adjusted_close order by h.trade_date),'[]'::json)
+         from (select adjusted_close,trade_date from adjusted_traded_prices where ticker=i.ticker order by trade_date desc limit 30) h) history,
+        mo1.model_version model_1d, mo1.created_at created_1d,
+        mo5.model_version model_5d, mo5.created_at created_5d,
+        mo20.model_version model_20d, mo20.created_at created_20d,
+        mo60.model_version model_60d, mo60.created_at created_60d,
+        p1.probability prob_1d, p1.prediction_date pred_1d, p1.target_date target_1d,
+        p5.probability prob_5d, p5.prediction_date pred_5d, p5.target_date target_5d,
+        p20.probability prob_20d, p20.prediction_date pred_20d, p20.target_date target_20d,
+        p60.probability prob_60d, p60.prediction_date pred_60d, p60.target_date target_60d
+      from industry_selected_stock_daily i
+      join latest l on l.trade_date=i.trade_date
+      join stock_master m on m.ticker=i.ticker
+      left join latest_adjusted px on px.ticker=i.ticker
+      left join lateral (select model_version,created_at from model_registry where metadata->>'ticker'=i.ticker and model_type='stock_1d' order by created_at desc limit 1) mo1 on true
+      left join lateral (select model_version,created_at from model_registry where metadata->>'ticker'=i.ticker and model_type='stock' order by created_at desc limit 1) mo5 on true
+      left join lateral (select model_version,created_at from model_registry where metadata->>'ticker'=i.ticker and model_type='stock_20d' order by created_at desc limit 1) mo20 on true
+      left join lateral (select model_version,created_at from model_registry where metadata->>'ticker'=i.ticker and model_type='stock_60d' order by created_at desc limit 1) mo60 on true
+      left join predictions p1 on p1.ticker=i.ticker and p1.horizon_days=1
+      left join predictions p5 on p5.ticker=i.ticker and p5.horizon_days=5
+      left join predictions p20 on p20.ticker=i.ticker and p20.horizon_days=20
+      left join predictions p60 on p60.ticker=i.ticker and p60.horizon_days=60
+      order by i.naver_sector,i.selection_rank
+    `);
+    return result.rows.map(r=>({industryName:String(r.naver_sector),ticker:String(r.ticker),name:String(r.name_kr),rank:Number(r.selection_rank),modelStatus:{d1:Boolean(r.model_1d),d5:Boolean(r.model_5d),d20:Boolean(r.model_20d),d60:Boolean(r.model_60d)},individualPrediction:{d1:{probability:r.prob_1d===null?null:Number(r.prob_1d),predictionDate:toDateText(r.pred_1d),targetDate:toDateText(r.target_1d)},d5:{probability:r.prob_5d===null?null:Number(r.prob_5d),predictionDate:toDateText(r.pred_5d),targetDate:toDateText(r.target_5d)},d20:{probability:r.prob_20d===null?null:Number(r.prob_20d),predictionDate:toDateText(r.pred_20d),targetDate:toDateText(r.target_20d)},d60:{probability:r.prob_60d===null?null:Number(r.prob_60d),predictionDate:toDateText(r.pred_60d),targetDate:toDateText(r.target_60d)}},modelCreated:{d1:toDateText(r.created_1d),d5:toDateText(r.created_5d),d20:toDateText(r.created_20d),d60:toDateText(r.created_60d)},currentPrice:r.close_price===null?null:Number(r.close_price),priceDate:toDateText(r.trade_date),history:(Array.isArray(r.history)?r.history:[]).map(Number).reverse()}));
+  } finally { client.release(); }
+}
+
+function adjustedTradePriceCtes(fromClause: string) {
+  return `
+    traded_price_rows as (
+      select s.ticker,s.trade_date,s.open_price,s.high_price,s.low_price,s.close_price,s.change_rate,s.shares_outstanding,
+        lag(s.close_price) over(partition by s.ticker order by s.trade_date) previous_close,
+        lag(s.shares_outstanding) over(partition by s.ticker order by s.trade_date) previous_shares
+      from ${fromClause}
+      where coalesce(s.volume,0)>0 and coalesce(s.close_price,0)>0
+        and s.close_price>0
+    ), action_factors as (
+      select p.*,
+        case
+          when p.previous_close>0 and p.previous_shares>0 and p.shares_outstanding>0
+            and abs(p.change_rate)<=0.32
+            and greatest(p.close_price/nullif(p.previous_close,0)/nullif(1+p.change_rate,0),
+              (1+p.change_rate)/nullif(p.close_price/nullif(p.previous_close,0),0))>=1.5
+            and greatest(p.previous_shares::numeric/nullif(p.shares_outstanding::numeric,0),
+              p.shares_outstanding::numeric/nullif(p.previous_shares::numeric,0))>=1.5
+            and abs(ln(greatest(
+              (p.close_price/nullif(p.previous_close,0)/nullif(1+p.change_rate,0))/nullif(p.previous_shares::numeric/nullif(p.shares_outstanding::numeric,0),0),
+              (p.previous_shares::numeric/nullif(p.shares_outstanding::numeric,0))/nullif(p.close_price/nullif(p.previous_close,0)/nullif(1+p.change_rate,0),0)
+            )))<=0.16
+          then p.previous_shares::numeric/nullif(p.shares_outstanding::numeric,0)
+          else 1::numeric
+        end confirmed_action_factor
+      from traded_price_rows p
+    ), adjusted_traded_prices as (
+      select p.ticker,p.trade_date,
+        coalesce(exp(sum(ln(p.confirmed_action_factor)) over(
+          partition by p.ticker order by p.trade_date
+          rows between 1 following and unbounded following
+        )),1)::numeric adjustment_factor,
+        p.open_price*coalesce(exp(sum(ln(p.confirmed_action_factor)) over(
+          partition by p.ticker order by p.trade_date
+          rows between 1 following and unbounded following
+        )),1)::numeric adjusted_open,
+        p.high_price*coalesce(exp(sum(ln(p.confirmed_action_factor)) over(
+          partition by p.ticker order by p.trade_date
+          rows between 1 following and unbounded following
+        )),1)::numeric adjusted_high,
+        p.low_price*coalesce(exp(sum(ln(p.confirmed_action_factor)) over(
+          partition by p.ticker order by p.trade_date
+          rows between 1 following and unbounded following
+        )),1)::numeric adjusted_low,
+        p.close_price*coalesce(exp(sum(ln(p.confirmed_action_factor)) over(
+          partition by p.ticker order by p.trade_date
+          rows between 1 following and unbounded following
+        )),1)::numeric adjusted_close
+      from action_factors p
+    ), traded_price_returns as (
+      select p.ticker,p.trade_date,p.adjusted_close,
+        lag(p.adjusted_close) over(partition by p.ticker order by p.trade_date) previous_adjusted_close
+      from adjusted_traded_prices p
+    )
+  `;
+}
+
+export async function getIndividualStockDetail(ticker: string) {
+  const client = await getPool().connect();
+  try {
+    const base = await client.query(`
+      select m.ticker,m.name_kr,m.market,m.market_segment_name,m.sector_name,m.naver_sector,
+        selected.naver_sector selected_industry,selected.selection_rank,
+        m.shares_outstanding,px.trade_date,px.close_price,px.change_price,px.change_rate,
+        px.volume,px.trading_value,px.market_cap,px.foreign_ownership_rate,
+        f.source_report_date,f.source_disclosed_at,f.pre_filter_status,f.financial_judgement,
+        f.financial_risk_score,f.financial_reason_summary,f.debt_to_equity_ratio,
+        f.effective_interest_rate,f.current_ratio,f.quick_ratio,f.interest_coverage_ratio,
+        f.operating_margin,f.net_margin,f.roe,f.earnings_yield
+      from stock_master m
+      left join lateral (select * from stock_daily_snapshot s where s.ticker=m.ticker order by s.trade_date desc limit 1) px on true
+      left join lateral (select * from stock_financial_asof_daily x where x.ticker=m.ticker order by x.trade_date desc limit 1) f on true
+      left join lateral (select naver_sector,selection_rank from industry_selected_stock_daily i where i.ticker=m.ticker order by i.trade_date desc limit 1) selected on true
+      where m.ticker=$1
+    `, [ticker]);
+    if (!base.rows[0]) return null;
+
+    const predictions = await client.query(`
+      with one_per_date as (
+        select distinct on (p.prediction_date,p.horizon_days)
+          p.prediction_date,p.target_date,p.horizon_days,p.model_version,p.probability,
+          p.expected_return,p.actual_return,p.hit_flag,p.evaluated_at,m.created_at model_created_at
+        from individual_stock_model_prediction_daily p
+        join model_registry m on m.model_version=p.model_version
+        where p.ticker=$1
+          and p.created_at<(p.target_date+time '15:30') at time zone 'Asia/Seoul'
+        order by p.prediction_date,p.horizon_days,
+          case when p.target_date >= (now() at time zone 'Asia/Seoul')::date and m.status='active' then 0 else 1 end,
+          case when p.target_date < (now() at time zone 'Asia/Seoul')::date then p.created_at end asc nulls last,
+          case when p.target_date >= (now() at time zone 'Asia/Seoul')::date then p.created_at end desc nulls last,
+          p.model_version
+      )
+      select * from one_per_date order by prediction_date desc,horizon_days limit 480
+    `, [ticker]);
+    const predictionSummary = await client.query(`
+      with one_per_date as (
+        select distinct on (horizon_days,prediction_date)
+          horizon_days,hit_flag
+        from individual_stock_model_prediction_daily
+        where ticker=$1 and evaluated_at is not null and actual_return is not null
+          and target_date<(now() at time zone 'Asia/Seoul')::date
+          and created_at<(target_date+time '15:30') at time zone 'Asia/Seoul'
+        order by horizon_days,prediction_date,created_at,model_version
+      )
+      select horizon_days,count(*)::int evaluated,count(*) filter(where hit_flag=1)::int hits
+      from one_per_date group by horizon_days
+    `, [ticker]);
+
+    const history = await client.query(`
+      with ${adjustedTradePriceCtes("(select * from stock_daily_snapshot where ticker=$1) s")},
+      latest as (
+        select p.*,s.volume,s.trading_value,s.shares_outstanding,s.change_rate,
+          row_number() over(order by p.trade_date desc) reverse_rank
+        from adjusted_traded_prices p
+        join stock_daily_snapshot s on s.ticker=p.ticker and s.trade_date=p.trade_date
+      )
+      select trade_date,adjusted_open open_price,adjusted_high high_price,adjusted_low low_price,
+        adjusted_close close_price,volume,trading_value,null::numeric shares_outstanding,null::numeric change_rate
+      from latest where reverse_rank<=1500 order by trade_date desc
+    `, [ticker]);
+    const lastTraded = await client.query(`
+      select trade_date,close_price,volume from stock_daily_snapshot
+      where ticker=$1 and volume>0 and close_price>0 order by trade_date desc limit 1
+    `, [ticker]);
+    const r = base.rows[0];
+    return {
+      ticker: String(r.ticker), name: String(r.name_kr), market: r.market ? String(r.market) : null,
+      marketSegmentName: r.market_segment_name ? String(r.market_segment_name) : null,
+      sectorName: r.naver_sector ? String(r.naver_sector) : r.sector_name ? String(r.sector_name) : null,
+      selectedIndustry: r.selected_industry ? String(r.selected_industry) : null,
+      selectionRank: r.selection_rank === null ? null : Number(r.selection_rank),
+      current: {
+        tradeDate: toDateText(r.trade_date), closePrice: toNumber(r.close_price), changePrice: toNumber(r.change_price),
+        changeRate: toNumber(r.change_rate), volume: toNumber(r.volume), tradingValue: toNumber(r.trading_value),
+        marketCap: toNumber(r.market_cap), sharesOutstanding: toNumber(r.shares_outstanding),
+        foreignOwnershipRate: toNumber(r.foreign_ownership_rate),
+      },
+      lastTraded: lastTraded.rows[0] ? {
+        tradeDate: toDateText(lastTraded.rows[0].trade_date), closePrice: toNumber(lastTraded.rows[0].close_price),
+        volume: toNumber(lastTraded.rows[0].volume),
+      } : null,
+      finance: {
+        reportDate: toDateText(r.source_report_date), disclosedAt: toDateText(r.source_disclosed_at),
+        judgement: r.financial_judgement ? String(r.financial_judgement) : null,
+        preFilterStatus: r.pre_filter_status ? String(r.pre_filter_status) : null,
+        riskScore: toNumber(r.financial_risk_score), reason: r.financial_reason_summary ? String(r.financial_reason_summary) : null,
+        debtToEquityRatio: toNumber(r.debt_to_equity_ratio), effectiveInterestRate: toNumber(r.effective_interest_rate),
+        currentRatio: toNumber(r.current_ratio), quickRatio: toNumber(r.quick_ratio),
+        interestCoverageRatio: toNumber(r.interest_coverage_ratio), operatingMargin: toNumber(r.operating_margin),
+        netMargin: toNumber(r.net_margin), roe: toNumber(r.roe), earningsYield: toNumber(r.earnings_yield),
+      },
+      predictions: predictions.rows.map((p) => ({
+        predictionDate: toDateText(p.prediction_date), targetDate: toDateText(p.target_date), horizonDays: Number(p.horizon_days),
+        modelVersion: String(p.model_version), modelCreatedAt: toDateText(p.model_created_at), probability: toNumber(p.probability),
+        expectedReturn: toNumber(p.expected_return), actualReturn: toNumber(p.actual_return),
+        hitFlag: p.hit_flag === null ? null : Number(p.hit_flag), evaluatedAt: p.evaluated_at ? new Date(String(p.evaluated_at)).toISOString() : null,
+      })),
+      predictionSummary: predictionSummary.rows.map((p) => ({
+        horizonDays: Number(p.horizon_days), evaluated: Number(p.evaluated), hits: Number(p.hits),
+      })),
+      chartHistory: history.rows.map((p) => ({
+        tradeDate: toDateText(p.trade_date), openPrice: toNumber(p.open_price), highPrice: toNumber(p.high_price),
+        lowPrice: toNumber(p.low_price), closePrice: toNumber(p.close_price), volume: toNumber(p.volume), tradingValue: toNumber(p.trading_value), sharesOutstanding: toNumber(p.shares_outstanding), changeRate: toNumber(p.change_rate),
+      })).filter((p) => p.tradeDate && p.closePrice !== null).reverse(),
+    };
+  } finally { client.release(); }
+}
+
+export async function getHomeIndustryTrends(view: "industries" | "stocks") {
+  const client = await getPool().connect();
+  try {
+    const [result, selectedResult] = await Promise.all([
+      view === "stocks" ? { rows: [] } : client.query(`
+      with latest_universe as (
+        select max(trade_date) trade_date from industry_universe_daily
+      ), members as (
+          select u.naver_sector,u.ticker
+          from industry_universe_daily u join latest_universe l on l.trade_date=u.trade_date
+        ), relevant_tickers as (select distinct ticker from members),
+        ${adjustedTradePriceCtes("stock_daily_snapshot s join relevant_tickers rt on rt.ticker=s.ticker")},
+        prices as (
+          select m.naver_sector,p.ticker,p.trade_date,p.adjusted_close,
+            p.previous_adjusted_close
+          from traded_price_returns p join members m on m.ticker=p.ticker
+          where p.trade_date >= current_date - interval '120 days'
+        ), daily as (
+          select naver_sector,trade_date,
+            avg(case when previous_adjusted_close is null then 0
+              else adjusted_close/nullif(previous_adjusted_close,0)-1 end) avg_return
+          from prices
+          group by naver_sector,trade_date
+        ), dated as (
+          select *,min(trade_date) over(partition by naver_sector) first_date from daily
+        ), indexed as (
+          select naver_sector,trade_date,
+            100*exp(sum(case when trade_date=first_date then 0 else ln(greatest(1e-12,1+avg_return)) end)
+              over(partition by naver_sector order by trade_date)) index_value
+          from dated where avg_return > -1 and 1+avg_return>0
+        )
+      select naver_sector,trade_date::text,round(index_value::numeric,2) index_value,
+        round((index_value-100)::numeric,2) change_pct
+      from indexed order by naver_sector,trade_date
+      `),
+      view === "industries" ? { rows: [] } : client.query(`
+        with latest as (select max(trade_date) trade_date from industry_selected_stock_daily),
+        selected as (
+          select distinct on (i.ticker) i.naver_sector,i.ticker,i.selection_rank,m.name_kr
+          from industry_selected_stock_daily i
+          join latest l on l.trade_date=i.trade_date
+          join stock_master m on m.ticker=i.ticker
+          order by i.ticker,i.selection_rank,i.naver_sector
+        ),
+        relevant_tickers as (select ticker from selected),
+        ${adjustedTradePriceCtes("stock_daily_snapshot s join relevant_tickers rt on rt.ticker=s.ticker")},
+        numbered as (
+          select s.naver_sector,s.ticker,s.name_kr,s.selection_rank,p.trade_date,p.adjusted_close,
+            row_number() over(partition by p.ticker order by p.trade_date desc) reverse_rank
+          from adjusted_traded_prices p join selected s on s.ticker=p.ticker
+        ),
+        last_120 as (select * from numbered where reverse_rank<=120),
+        ordered as (
+          select p.*,row_number() over(partition by ticker order by trade_date) session_number
+          from last_120 p
+        ),
+        daily as (
+          select *,case when session_number=1 then 0::numeric
+            else adjusted_close/nullif(lag(adjusted_close) over(partition by ticker order by trade_date),0)-1
+          end daily_return
+          from ordered
+        ),
+        indexed as (
+          select *,100*exp(sum(ln(greatest(1e-12,1+daily_return))) over(partition by ticker order by trade_date)) index_value
+          from daily where daily_return>-1
+        )
+        select naver_sector,ticker,name_kr,selection_rank,trade_date::text,round(index_value::numeric,2) index_value
+        from indexed order by ticker,trade_date
+      `),
+    ]);
+    const stockHistory = new Map<string, {industry:string;ticker:string;name:string;selectionRank:number;points:Array<{date:string;indexValue:number}>}>();
+    for (const row of selectedResult.rows) {
+      const ticker = String(row.ticker);
+      if (!stockHistory.has(ticker)) stockHistory.set(ticker, {
+        industry: String(row.naver_sector), ticker, name: String(row.name_kr),
+        selectionRank: Number(row.selection_rank), points: [],
+      });
+      stockHistory.get(ticker)!.points.push({date:String(row.trade_date),indexValue:Number(row.index_value)});
+    }
+    const selectedStockTrends = [...stockHistory.values()].map((stock) => ({
+      ...stock,
+      latest: stock.points.at(-1) ?? null,
+      changePct: stock.points.length ? (stock.points.at(-1)!.indexValue - 100) : null,
+    })).sort((a,b)=>(b.changePct ?? -Infinity)-(a.changePct ?? -Infinity)||a.name.localeCompare(b.name,"ko"));
+    return {
+      industries: result.rows.map((row) => ({
+        industryName: String(row.naver_sector), date: String(row.trade_date),
+        indexValue: Number(row.index_value), changePct: Number(row.change_pct),
+      })),
+      selectedStockTrends,
+    };
+  } finally { client.release(); }
+}
+
+export async function getIndustryDetail(industryName: string) {
+  const client = await getPool().connect();
+  try {
+    const members = await client.query(`
+      with latest as (select max(trade_date) trade_date from industry_universe_daily)
+      select u.ticker,m.name_kr,u.financial_pass,selected.selection_rank,
+        px.close_price,px.change_price,px.change_rate,px.volume,px.trading_value,
+        px.market_cap,px.foreign_ownership_rate,px.trade_date,
+        fa.operating_margin,fa.net_margin,fa.roe,fa.debt_to_equity_ratio,
+        fa.source_report_date,fa.trade_date as financial_asof_date
+      from industry_universe_daily u
+      join latest l on l.trade_date=u.trade_date
+      join stock_master m on m.ticker=u.ticker
+      left join lateral (
+        select selection_rank from industry_selected_stock_daily x
+        where x.ticker=u.ticker and x.naver_sector=u.naver_sector
+          and x.trade_date=l.trade_date
+        order by x.trade_date desc limit 1
+      ) selected on true
+      left join lateral (
+        select close_price,change_price,change_rate,volume,trading_value,market_cap,
+          foreign_ownership_rate,trade_date from stock_daily_snapshot s
+        where s.ticker=u.ticker and coalesce(s.volume,0)>0 and coalesce(s.close_price,0)>0
+        order by s.trade_date desc limit 1
+      ) px on true
+      left join lateral (
+        select operating_margin,net_margin,roe,debt_to_equity_ratio,
+          source_report_date,trade_date from stock_financial_asof_daily f
+        where f.ticker=u.ticker order by f.trade_date desc limit 1
+      ) fa on true
+      where u.naver_sector=$1
+      order by (selected.selection_rank is not null) desc,selected.selection_rank asc nulls last,m.name_kr
+    `, [industryName]);
+    const trend = await client.query(`
+      with industry_members as (
+        select distinct ticker from industry_universe_daily
+        where trade_date=(select max(trade_date) from industry_universe_daily) and naver_sector=$1
+      ),
+      ${adjustedTradePriceCtes("stock_daily_snapshot s join industry_members im on im.ticker=s.ticker")},
+      prices as (
+        select ticker,trade_date,adjusted_close,previous_adjusted_close
+        from traded_price_returns where trade_date >= current_date - interval '120 days'
+      ), daily as (
+        select trade_date,
+          avg(case when previous_adjusted_close is null then 0
+            else adjusted_close/nullif(previous_adjusted_close,0)-1 end) avg_return,
+          count(*) filter(where previous_adjusted_close is not null and adjusted_close>previous_adjusted_close)::int advancing,
+          count(*) filter(where previous_adjusted_close is not null and adjusted_close<previous_adjusted_close)::int declining,
+          count(*)::int covered
+        from prices group by trade_date
+      ), dated as (
+        select *,min(trade_date) over() first_date from daily
+      ), indexed as (
+        select trade_date,avg_return,advancing,declining,covered,
+          100*exp(sum(case when trade_date=first_date then 0 else ln(greatest(1e-12,1+avg_return)) end) over(order by trade_date)) index_value
+        from dated where avg_return>-1 and 1+avg_return>0
+      )
+      select trade_date,round(index_value::numeric,2) index_value,
+        round((index_value-100)::numeric,2) change_pct,advancing,declining,covered
+      from indexed order by trade_date
+    `, [industryName]);
+    return {industryName, members: members.rows.map(r=>({ticker:String(r.ticker),name:String(r.name_kr),financialPass:Boolean(r.financial_pass),selected:r.selection_rank!==null,selectionRank:r.selection_rank===null?null:Number(r.selection_rank),currentPrice:r.close_price===null?null:Number(r.close_price),changePrice:r.change_price===null?null:Number(r.change_price),changeRate:r.change_rate===null?null:Number(r.change_rate),volume:r.volume===null?null:Number(r.volume),tradingValue:r.trading_value===null?null:Number(r.trading_value),marketCap:r.market_cap===null?null:Number(r.market_cap),foreignOwnershipRate:r.foreign_ownership_rate===null?null:Number(r.foreign_ownership_rate),operatingMargin:r.operating_margin===null?null:Number(r.operating_margin),netMargin:r.net_margin===null?null:Number(r.net_margin),roe:r.roe===null?null:Number(r.roe),debtToEquityRatio:r.debt_to_equity_ratio===null?null:Number(r.debt_to_equity_ratio),sourceReportDate:toDateText(r.source_report_date),financialAsOfDate:toDateText(r.financial_asof_date),priceDate:toDateText(r.trade_date)})), trend: trend.rows.map(r=>({date:toDateText(r.trade_date),indexValue:Number(r.index_value),changePct:Number(r.change_pct),advancing:Number(r.advancing),declining:Number(r.declining),covered:Number(r.covered)}))};
+  } finally { client.release(); }
+}
+
+
+export async function getIndustryModelPredictions(industryName: string) {
+  const client = await getPool().connect();
+  try {
+  const result = await client.query(`with evaluated as (
+  select distinct on (horizon_days,prediction_date)
+    horizon_days,prediction_date,probability,actual_return
+  from naver_industry_model_prediction_daily
+  where naver_sector=$1 and evaluated_at is not null and actual_return is not null
+    and target_date < (now() at time zone 'Asia/Seoul')::date
+    and created_at < (target_date+time '15:30') at time zone 'Asia/Seoul'
+  order by horizon_days,prediction_date,created_at,model_version
+), scores as (
+  select horizon_days,count(*)::int evaluated_count,
+    avg(((probability>=0.5)=(actual_return>0))::int)::float8 accuracy
+  from evaluated group by horizon_days
+)
+select h.horizon,m.model_version,
+  to_char(m.created_at at time zone 'Asia/Seoul','YYYY-MM-DD HH24:MI') model_created,
+  p.prediction_date::text,p.target_date::text,p.probability::float8,p.population_count,
+  coalesce(s.evaluated_count,0) evaluated_count,s.accuracy
+from (values (1),(5),(20),(60)) h(horizon)
+left join lateral (
+  select model_version,created_at from model_registry
+  where status='active' and model_type='naver_industry_'||h.horizon||'d'
+    and metadata->>'naverSector'=$1
+  order by created_at desc,model_version desc limit 1
+) m on true
+left join lateral (
+  select * from naver_industry_model_prediction_daily
+  where naver_sector=$1 and horizon_days=h.horizon and model_version=m.model_version
+    and created_at < (target_date+time '15:30') at time zone 'Asia/Seoul'
+  order by prediction_date desc,created_at desc limit 1
+) p on true
+left join scores s on s.horizon_days=h.horizon
+order by h.horizon
+`, [industryName]);
+  return result.rows.map(row => ({
+    horizon: Number(row.horizon), modelVersion: row.model_version as string | null,
+    modelCreated: row.model_created as string | null,
+    predictionDate: row.prediction_date as string | null, targetDate: row.target_date as string | null,
+    probability: row.probability === null ? null : Number(row.probability),
+    populationCount: row.population_count === null ? null : Number(row.population_count),
+    evaluatedCount: Number(row.evaluated_count), accuracy: row.accuracy === null ? null : Number(row.accuracy),
+  }));
+  } finally { client.release(); }
+}
+
+export const getVariableCatalog = unstable_cache(async () => {
+  const client = await getPool().connect();
+  try {
+    const result = await client.query(`with active as materialized (
+ select model_version,model_type,horizon_days,metadata->>'naverSector' sector,metadata->>'ticker' ticker,coalesce(metadata->'model'->'featureNames',metadata->'featureNames','[]'::jsonb) features from model_registry
+ where status='active' and (model_type like 'naver_industry_%' or metadata->>'ticker' is not null)
+), usage as (
+ select feature, count(distinct model_version)::int models,
+ '[]'::jsonb users
+ from active cross join lateral jsonb_array_elements_text(features) feature
+ group by feature
+), requirements as (
+ select factor_key,max(factor_name) name,max(source_provider) provider,max(cadence) cadence,
+ max(source_table) source_table,max(source_field) source_field,
+ array_agg(distinct naver_sector order by naver_sector) sectors
+ from naver_industry_factor_requirement group by factor_key
+), observations as (
+ select factor_key, max(as_of_date)::text latest_date,count(*)::int observations
+ from industry_factor_observation group by factor_key
+), external as (
+ select factor_key,max(trade_date)::text latest_date,max(source_name) provider,count(*)::int observations
+ from semiconductor_external_factor_daily where factor_value is not null group by factor_key
+), event_signals as (
+ select 'event_'||j.key||'_'||suffix key,s.trade_date::text snapshot_date,
+ j.value->>'releasedAt' released_at
+ from macro_release_signal_daily s cross join lateral jsonb_each(s.signals) j
+ cross join (values ('surprise'),('present')) v(suffix)
+ where s.trade_date=(select max(trade_date) from macro_release_signal_daily)
+), latest_stock as (
+ select j.key,count(*) filter(where jsonb_typeof(j.value)='number')::int available,
+ count(*)::int total,max(s.trade_date)::text snapshot_date
+ from stock_feature_daily s cross join lateral jsonb_each(to_jsonb(s)) j
+ where s.trade_date=(select max(trade_date) from stock_feature_daily)
+ and j.key not in ('ticker','trade_date','created_at','updated_at') group by j.key
+), latest_macro as (
+ select j.key,jsonb_typeof(j.value)='number' available,s.trade_date::text snapshot_date
+ from macro_feature_daily s cross join lateral jsonb_each(to_jsonb(s)) j
+ where s.trade_date=(select max(trade_date) from macro_feature_daily)
+ and j.key not in ('trade_date','created_at','updated_at')
+), keys as (
+ select factor_key key from requirements union select feature from usage
+ union select factor_key from external union select key from latest_stock
+ union select key from latest_macro union select key from event_signals
+)
+select k.key,r.name,r.provider,r.cadence,r.source_table,r.source_field,r.sectors,
+ coalesce(u.models,0) models,coalesce(u.users,'[]'::jsonb) users,
+ o.latest_date observation_date,o.observations,e.latest_date external_date,e.provider external_provider,
+ e.observations external_observations,
+ s.available stock_available,s.total stock_total,s.snapshot_date stock_snapshot_date,
+ m.available macro_available,m.snapshot_date macro_snapshot_date,
+ ev.snapshot_date event_snapshot_date,ev.released_at
+from keys k left join requirements r on r.factor_key=k.key
+left join usage u on u.feature=k.key left join observations o on o.factor_key=k.key
+left join external e on e.factor_key=k.key left join latest_stock s on s.key=k.key
+left join latest_macro m on m.key=k.key
+left join event_signals ev on ev.key=k.key
+order by coalesce(u.models,0) desc,k.key
+`);
+    return attachMemoryCollectionStatus(result.rows.map(mapVariableCatalog));
+  } finally { client.release(); }
+}, ['actual-variable-catalog-v2'], { revalidate: 60 });
+
+export async function getVariableModels(feature: string) {
+  const client=await getPool().connect();
+  try {
+    const result=await client.query(`select model_version as version,metadata->>'naverSector' sector,
+      metadata->>'ticker' ticker,horizon_days as horizon from model_registry
+      where status='active' and (model_type like 'naver_industry_%' or metadata->>'ticker' is not null)
+      and coalesce(metadata->'model'->'featureNames',metadata->'featureNames','[]'::jsonb) ? $1
+      order by metadata->>'naverSector',metadata->>'ticker',horizon_days`,[feature]);
+    return result.rows;
+  } finally { client.release(); }
 }

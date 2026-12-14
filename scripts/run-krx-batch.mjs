@@ -1,6 +1,10 @@
 import { BATCH_STEPS, SOURCE_MAP } from "./batch-config.mjs";
+import {ensureNaverClassificationFallback} from "./repositories/classification-fallback.mjs";
 import { insertBatchRun, insertBatchStep } from "./batch-log.mjs";
 import { execFile } from "node:child_process";
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { findResumePoint, resetFromResumePoint } from "./lib/batch-resume.mjs";
 import { collectDartDisclosureEvents } from "./collectors/dart.mjs";
 import {
   collectDartFinancialStatementRaw,
@@ -37,7 +41,6 @@ import {
   upsertIndustryClassificationRows,
 } from "./repositories/industry-classification.mjs";
 import { getEnv } from "./lib/env.mjs";
-import { writeArtifact } from "./lib/files.mjs";
 import { sleep } from "./lib/http.mjs";
 import {
   getFinancialDisclosureCandidates,
@@ -68,7 +71,10 @@ import {
   upsertStockMasterRows,
 } from "./repositories/market-daily-factors.mjs";
 import { getMacroLayerStatus, refreshMacroLayer } from "./repositories/macro-indicators.mjs";
-import { upsertSemiconductorExternalFactorRows } from "./repositories/semiconductor-external.mjs";
+import {
+  upsertSemiconductorAiCapexEventRows,
+  upsertSemiconductorExternalFactorRows,
+} from "./repositories/semiconductor-external.mjs";
 import {
   getActiveModels,
   getLatestPredictionFeatureRows,
@@ -89,6 +95,7 @@ function parseArgs(argv) {
     date: new Date().toISOString().slice(0, 10),
     from: null,
     to: null,
+    steps: null,
   };
   const positionalDates = [];
 
@@ -145,6 +152,7 @@ function runPythonFile(args) {
         cwd: process.cwd(),
         env: process.env,
         windowsHide: true,
+        timeout: Number(getEnv("KRX_BUSINESS_DAY_CHECK_TIMEOUT_MS", "15000")),
       },
       (error, stdout, stderr) => {
         if (error) {
@@ -204,20 +212,12 @@ const CRITICAL_EMPTY_STEPS = new Set([
   "load_stock_daily_snapshot",
 ]);
 
-function targetRecoveredFromEmpty(target) {
-  return target.steps.some((step) =>
-    (step.step_name === "build_feature_target_daily" || step.step_name === "run_prediction_models") &&
-    step.status === "completed"
-  );
-}
-
-function targetDeferredDerivedSteps(target) {
-  return target.steps.some((step) =>
-    (step.step_name === "build_feature_target_daily" || step.step_name === "run_prediction_models") &&
-    step.status === "skipped" &&
-    step.notes === "Deferred until the final backfill date to avoid rebuilding derived tables repeatedly."
-  );
-}
+const PREDICTION_DEPENDENT_STEPS = new Set([
+  "build_sector_daily_snapshot",
+  "build_stock_trait_profiles",
+  "build_feature_target_daily",
+  "run_prediction_models",
+]);
 
 function enumerateDates(from, to) {
   const dates = [];
@@ -416,6 +416,18 @@ async function maybePersistSemiconductorExternalFactors(rows) {
   return true;
 }
 
+async function maybePersistSemiconductorAiCapexEvents(rows) {
+  if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
+    return false;
+  }
+
+  await withClient(async (client) => {
+    await upsertSemiconductorAiCapexEventRows(client, rows);
+  });
+
+  return true;
+}
+
 async function maybePersistStockMaster(rows) {
   if (!getEnv("DATABASE_URL") || !rows || rows.length === 0) {
     return false;
@@ -548,7 +560,8 @@ async function maybePersistDartFinancialRaw(rows) {
 }
 
 function targetHasCriticalEmptyStep(target) {
-  return target.steps.some((step) => CRITICAL_EMPTY_STEPS.has(step.step_name) && step.status === "empty");
+  return target.steps.some((step) => CRITICAL_EMPTY_STEPS.has(step.step_name)
+    && ["empty", "failed", "blocked", "running"].includes(step.status));
 }
 
 function determineTargetStatus(target) {
@@ -565,11 +578,7 @@ function determineTargetStatus(target) {
   }
 
   if (targetHasCriticalEmptyStep(target)) {
-    if (targetDeferredDerivedSteps(target)) {
-      return "warning";
-    }
-
-    return targetRecoveredFromEmpty(target) ? "warning" : "failed";
+    return "failed";
   }
 
   if (target.steps.some((step) => step.status === "warning")) {
@@ -725,6 +734,7 @@ async function buildSectorSnapshotResult() {
   }
 
   await withClient(async (client) => {
+    await ensureNaverClassificationFallback(client);
     await rebuildSectorDailySnapshot(client);
   });
 
@@ -900,7 +910,7 @@ async function runPredictionModelsResult() {
   }
 
   return withClient(async (client) => {
-    const models = await getActiveModels(client);
+    const models = (await getActiveModels(client)).filter((row) => !row.metadata?.ticker);
     if (models.length === 0) {
       return {
         status: "planned",
@@ -911,7 +921,6 @@ async function runPredictionModelsResult() {
     const summaries = [];
     const sectorModelRow = models.find((row) => row.model_type === "sector");
     const stockModelRow = models.find((row) => row.model_type === "stock");
-
     if (sectorModelRow) {
       const metadata = sectorModelRow.metadata ?? {};
       if (!metadata.model) {
@@ -1050,6 +1059,9 @@ async function executeStep(stepName, tradeDate, mode) {
       const semiconductorExternalPersisted = await maybePersistSemiconductorExternalFactors(
         semiconductorExternalRows,
       );
+      const semiconductorAiCapexEventsPersisted = await maybePersistSemiconductorAiCapexEvents(
+        semiconductorAiCapex.eventRows ?? [],
+      );
       const mergedRow = mergeRows(
         krx.row,
         ecos.row,
@@ -1113,6 +1125,9 @@ async function executeStep(stepName, tradeDate, mode) {
             : semiconductorExternalRows.length > 0
               ? "semiconductor_external_factor_daily upsert skipped."
               : "semiconductor external raw rows empty.",
+          semiconductorAiCapexEventsPersisted
+            ? `semiconductor_ai_capex_event upserted (${semiconductorAiCapex.eventRows.length} events).`
+            : "semiconductor_ai_capex_event upsert skipped.",
           persisted
             ? "market_daily_factors upserted."
             : krx.status === "completed"
@@ -1198,7 +1213,10 @@ async function executeStep(stepName, tradeDate, mode) {
     case "build_feature_target_daily":
       return buildFeatureTargetResult();
     case "run_prediction_models":
-      return runPredictionModelsResult();
+      return {
+        status: "skipped",
+        notes: "Legacy sector/stock predictions are retired; industry and individual predictions run in dedicated nightly steps.",
+      };
     case "run_quality_checks":
       return buildQualityCheckResult();
     default:
@@ -1225,7 +1243,62 @@ function settledCollectorResult(result, fallbackCollector) {
 }
 
 async function persistPlan(runId, payload) {
-  return writeArtifact(`${runId}.json`, payload);
+  const outputDir = path.resolve(process.cwd(), getEnv("BATCH_OUTPUT_DIR", "artifacts/batch-runs"));
+  await mkdir(outputDir, { recursive: true });
+  const outputPath = path.join(outputDir, `${runId}.json`);
+  const temporaryPath = `${outputPath}.${process.pid}.tmp`;
+  await writeFile(temporaryPath, JSON.stringify(payload, null, 2), "utf8");
+  await rename(temporaryPath, outputPath);
+  return outputPath;
+}
+
+async function loadLatestPendingCheckpoint() {
+  const outputDir = path.resolve(process.cwd(), getEnv("BATCH_OUTPUT_DIR", "artifacts/batch-runs"));
+  const names = await readdir(outputDir).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const candidates = await Promise.all(names.filter((name) => /^(backfill|daily)-\d+\.json$/.test(name)).map(async (name) => ({
+    name,
+    modifiedAt: (await stat(path.join(outputDir, name))).mtimeMs,
+  })));
+  candidates.sort((a, b) => b.modifiedAt - a.modifiedAt);
+  for (const candidate of candidates) {
+    let payload;
+    try {
+      payload = JSON.parse(await readFile(path.join(outputDir, candidate.name), "utf8"));
+    } catch (error) {
+      console.warn(`[batch] unreadable checkpoint ${candidate.name}: ${error.message}`);
+      continue;
+    }
+    if (payload.run_id !== candidate.name.slice(0, -5)
+      || !["daily", "backfill"].includes(payload.mode)
+      || !Array.isArray(payload.targets)) continue;
+    if (payload.checkpoint_version === 1 && ["running", "failed"].includes(payload.run_status)) {
+      return payload;
+    }
+  }
+  return null;
+}
+
+function addCalendarDays(dateText, offset) {
+  const date = new Date(`${dateText}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+async function canReplayCurrentKiwoomSnapshot(tradeDate) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  if (tradeDate === today) return true;
+  const todayCheck = await getKrxBusinessDayCheck(today);
+  if (!todayCheck.available || todayCheck.isBusinessDay !== false) return false;
+  let cursor = addCalendarDays(today, -1);
+  for (let days = 0; days < 10; days += 1, cursor = addCalendarDays(cursor, -1)) {
+    const check = await getKrxBusinessDayCheck(cursor);
+    if (!check.available) return false;
+    if (check.isBusinessDay) return cursor === tradeDate;
+  }
+  return false;
 }
 
 async function persistRunToDb(payload) {
@@ -1274,9 +1347,21 @@ async function run() {
     return;
   }
 
-  const args = parseArgs(process.argv.slice(2));
-  const runId = `${args.mode}-${Date.now()}`;
-  const targets = buildRunTargets(args);
+  const resumeLatest = process.argv.includes("--resume-latest");
+  const checkpoint = resumeLatest ? await loadLatestPendingCheckpoint() : null;
+  if (resumeLatest && !checkpoint) {
+    console.log("[batch] no incomplete checkpoint to resume");
+    return;
+  }
+  const args = checkpoint ? { mode: checkpoint.mode, steps: checkpoint.selected_steps?.join(",") ?? null } : parseArgs(process.argv.slice(2));
+  const runId = checkpoint?.run_id ?? `${args.mode}-${Date.now()}`;
+  const targets = checkpoint?.targets.map((target) => target.trade_date) ?? buildRunTargets(args);
+  const selectedSteps = args.steps ? new Set(args.steps.split(",").map((name) => name.trim()).filter(Boolean)) : null;
+  if (selectedSteps) {
+    const knownSteps = new Set(BATCH_STEPS.map((step) => step.name));
+    const unknown = [...selectedSteps].filter((name) => !knownSteps.has(name));
+    if (unknown.length) throw new Error(`Unknown batch steps: ${unknown.join(", ")}`);
+  }
   const derivedSteps = new Set([
     "load_kiwoom_stock_info",
     "build_stock_disclosure_daily",
@@ -1289,9 +1374,12 @@ async function run() {
   ]);
   const requestPaceMs = Number(getEnv("BATCH_TARGET_DELAY_MS", "250"));
 
-  const payload = {
+  const payload = checkpoint ?? {
+    checkpoint_version: 1,
+    run_status: "running",
     run_id: runId,
     mode: args.mode,
+    selected_steps: selectedSteps ? [...selectedSteps] : null,
     started_at: new Date().toISOString(),
     sources: SOURCE_MAP,
     targets: await Promise.all(targets.map(async (tradeDate) => {
@@ -1312,52 +1400,102 @@ async function run() {
       };
     })),
   };
+  if (!checkpoint) await persistPlan(runId, payload);
   const finalExecutableTradeDate = [...payload.targets].reverse().find((target) => !target.skipped)?.trade_date ?? null;
+  const configuredRetries = Number(getEnv("BATCH_AUTO_RESUME_RETRIES", "1"));
+  const configuredBackoff = Number(getEnv("BATCH_AUTO_RESUME_BACKOFF_MS", "30000"));
+  const maxAutoRetries = Number.isFinite(configuredRetries) && configuredRetries >= 0 ? Math.min(3, Math.floor(configuredRetries)) : 1;
+  const retryBackoffMs = Number.isFinite(configuredBackoff) && configuredBackoff >= 0 ? configuredBackoff : 30000;
+  const initialResumePoint = checkpoint ? findResumePoint(payload) : null;
+  const retainCurrentOnly = resumeLatest && initialResumePoint
+    ? !(await canReplayCurrentKiwoomSnapshot(payload.targets[initialResumePoint.targetIndex].trade_date))
+    : false;
+  let resumePoint = initialResumePoint;
+  let attempt = 0;
+  let hasBlockingIssue = false;
 
-  for (const target of payload.targets) {
-    if (target.skipped) {
-      continue;
-    }
-
-    for (const step of target.steps) {
-      if (
-        args.mode === "backfill" &&
-        derivedSteps.has(step.step_name) &&
-        target.trade_date !== finalExecutableTradeDate
-      ) {
-        step.status = "skipped";
-        step.notes = "Deferred until the final backfill date to avoid rebuilding derived tables repeatedly.";
-        continue;
-      }
-
-      step.started_at = new Date().toISOString();
+  for (;;) {
+    if (resumePoint) {
+      const step = payload.targets[resumePoint.targetIndex].steps[resumePoint.stepIndex];
+      console.log(`[batch] resuming ${payload.targets[resumePoint.targetIndex].trade_date} at ${step.step_name} attempt=${attempt + 1}`);
       try {
-        const result = await executeStep(step.step_name, target.trade_date, args.mode);
-        step.finished_at = new Date().toISOString();
-        const annotated = annotateStepResult(step, result);
-        step.status = annotated.status;
-        step.notes = annotated.notes;
+        resetFromResumePoint(payload, resumePoint, { retainCurrentOnly });
       } catch (error) {
-        step.status = "failed";
-        step.notes = summarizeError(error);
-        step.finished_at = new Date().toISOString();
+        payload.run_status = "requires_manual_backfill";
+        payload.blocked_reason = error.message;
+        await persistPlan(runId, payload);
+        throw error;
       }
     }
+    payload.run_status = "running";
+    payload.resume_attempts = attempt;
+    await persistPlan(runId, payload);
 
-    target.reason = buildTargetSummary(target);
+    for (const target of payload.targets) {
+      if (target.skipped) continue;
 
-    if (requestPaceMs > 0 && target !== payload.targets.at(-1)) {
-      await sleep(requestPaceMs);
+      for (const step of target.steps) {
+        if (step.status !== "planned") continue;
+        if (selectedSteps && !selectedSteps.has(step.step_name)) {
+          step.status = "skipped";
+          step.notes = "Not selected for this targeted backfill.";
+          await persistPlan(runId, payload);
+          continue;
+        }
+        if (args.mode === "backfill" && derivedSteps.has(step.step_name)
+          && target.trade_date !== finalExecutableTradeDate) {
+          step.status = "skipped";
+          step.notes = "Deferred until the final backfill date to avoid rebuilding derived tables repeatedly.";
+          await persistPlan(runId, payload);
+          continue;
+        }
+        if (PREDICTION_DEPENDENT_STEPS.has(step.step_name) && targetHasCriticalEmptyStep(target)) {
+          step.status = "skipped";
+          step.notes = "Skipped because a critical KRX source returned no rows; stale feature and prediction writes are blocked.";
+          await persistPlan(runId, payload);
+          continue;
+        }
+
+        step.status = "running";
+        step.started_at = new Date().toISOString();
+        await persistPlan(runId, payload);
+        try {
+          const result = await executeStep(step.step_name, target.trade_date, args.mode);
+          step.finished_at = new Date().toISOString();
+          const annotated = annotateStepResult(step, result);
+          step.status = annotated.status;
+          step.notes = annotated.notes;
+        } catch (error) {
+          step.status = "failed";
+          step.notes = summarizeError(error);
+          step.finished_at = new Date().toISOString();
+        }
+        await persistPlan(runId, payload);
+      }
+
+      target.reason = buildTargetSummary(target);
+      await persistPlan(runId, payload);
+      if (requestPaceMs > 0 && target !== payload.targets.at(-1)) await sleep(requestPaceMs);
     }
+
+    hasBlockingIssue = payload.targets.some((target) => ["failed", "blocked"].includes(determineTargetStatus(target)));
+    if (!hasBlockingIssue || attempt >= maxAutoRetries) break;
+    resumePoint = findResumePoint(payload);
+    if (!resumePoint) break;
+    attempt += 1;
+    console.warn(`[batch] incomplete; retrying from failed step after ${retryBackoffMs}ms (${attempt}/${maxAutoRetries})`);
+    await sleep(retryBackoffMs);
   }
 
+  payload.run_status = hasBlockingIssue ? "failed" : "running";
+  payload.finished_at = new Date().toISOString();
   const outputPath = await persistPlan(runId, payload);
   const dbPersisted = await persistRunToDb(payload);
+  if (!hasBlockingIssue) {
+    payload.run_status = "complete";
+    await persistPlan(runId, payload);
+  }
   const statusSummary = summarizeTargetStatuses(payload.targets);
-  const hasBlockingIssue = payload.targets.some((target) => {
-    const status = determineTargetStatus(target);
-    return status === "failed" || status === "blocked";
-  });
 
   console.log(`Batch plan created: ${runId}`);
   console.log(`Mode: ${args.mode}`);

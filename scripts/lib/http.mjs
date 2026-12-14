@@ -15,13 +15,18 @@ export async function fetchJson(url, options = {}) {
 }
 
 export async function fetchText(url, options = {}) {
+  const timeoutMs = Number(options.timeoutMs ?? process.env.HTTP_REQUEST_TIMEOUT_MS ?? 20000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const response = await fetch(url, {
     ...options,
+    signal: options.signal ?? controller.signal,
     headers: {
       Accept: "text/plain,text/csv,text/html,application/json",
       ...(options.headers ?? {}),
     },
   });
+  clearTimeout(timer);
 
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} for ${url}`);

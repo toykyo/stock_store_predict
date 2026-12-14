@@ -21,8 +21,11 @@ Updated: 2026-08-09
 | Financial events | DART disclosure events | Corporate-event context | Automatic, DART disclosures | Available for pipeline | Event usefulness not separately validated |
 | Korea macro | Export YoY, consumer sentiment, leading index, unemployment, manufacturing BSI | Korean demand and business-cycle state | Automatic, ECOS | Yes | Active; historical coverage available |
 | Korea rates/FX | USD/KRW, Korean 3Y/10Y yields, term spread | Currency and domestic liquidity sensitivity | Automatic, ECOS | Yes, including financial interactions | Active; historical coverage available |
+| Korea policy/liquidity | Base rate, CPI YoY, M2 YoY | Domestic policy, inflation and liquidity regime | Automatic, ECOS | Yes | Active; CPI/M2 use a one-month release lag |
+| Korea credit conditions | AA- corporate-minus-3Y Treasury spread, CP 91-day rate | Corporate credit and short-term funding stress | Automatic, ECOS | Yes | Broad levels are excluded; financial, construction/real-estate, and high-debt interactions are active in stock models |
 | US market | S&P 500, NASDAQ, SOX, VIX returns/level | Overnight global risk and semiconductor risk appetite | Automatic, FRED | Yes | Active; historical coverage available |
 | US rates/liquidity | US 2Y/10Y, term spread, Fed funds, balance sheet | Dollar liquidity and discount-rate regime | Automatic, FRED | 2Y/10Y active; slow series pending | Fed funds and balance sheet require backfill before model use |
+| US financial conditions | High-yield spread, 10Y breakeven inflation, 10Y real yield | Credit stress, expected inflation, valuation discount rate | Automatic, FRED | Yes | 2024-01-01 onward history validated; active in the model feature set |
 | US real economy | CPI, core CPI, unemployment, consumer sentiment, industrial production, retail sales | US growth and inflation regime | Automatic, FRED | No, backfill pending | Recent rows only; excluded from production training until backfill passes |
 | Energy and dollar | WTI, Brent, DXY and 5-day changes | Input-cost, inflation and USD regime | Automatic, FRED | Yes | Active; historical coverage available |
 | Gold and copper | `gold_close/return_5d`, `copper_close/return_5d` | Defensive-demand and global industrial-demand proxy | Automatic, Yahoo Finance | No, backfill pending | Automated, but only recent history is populated |

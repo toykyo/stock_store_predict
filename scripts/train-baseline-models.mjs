@@ -1,11 +1,35 @@
+import { modelVersionSuffix } from "../../forex-factory-collector/model_version_suffix.mjs";
+import { attachStockIndustryNews } from "../../forex-factory-collector/stock_industry_news.mjs";
+import { getNaverIndustryDataProfile, FACTORS } from "./config/naver-industry-data.mjs";
+import {SECTOR_KOSIS_PROXY_CODES} from "./config/industry-kosis-proxy-registry.mjs";
+import { fitMaturedRows, getFeedbackSummary } from "../../forex-factory-collector/model_feedback.mjs";
+import { INDUSTRY_FEATURE_NAMES, TAXONOMY_VERSION } from "./config/model-industries.mjs";
 import { closePool, withClient } from "./lib/db.mjs";
 import { getEnv } from "./lib/env.mjs";
+import { fillBoundedFeatureGaps } from "./lib/stale-feature-fallback.mjs";
+import { RELEASE_INDICATORS } from "./lib/macro-release-signals.mjs";
 import { predictProbability, trainLogisticRegression } from "./lib/logistic-regression.mjs";
-import { getTrainingDataset, saveModelRegistry, saveTrainingRun } from "./repositories/prediction-pipeline.mjs";
+import { getTrainingDataset, MACRO_RELEASE_FEATURE_NAMES, saveModelRegistry, saveTrainingRun } from "./repositories/prediction-pipeline.mjs";
 
 const STOCK_PREDICTION_TOP_SECTOR_COUNT = 5;
+const MAX_STOCK_TRAINING_ROWS = Number(getEnv("MODEL_MAX_STOCK_TRAINING_ROWS", "50000"));
+const MODEL_RECENCY_HALF_LIFE_DAYS = Number(getEnv("MODEL_RECENCY_HALF_LIFE_DAYS", "365"));
+const NAVER_SEMICONDUCTOR_INDUSTRY_NO = "278";
+const SEMICONDUCTOR_EXTERNAL_FEATURES = [
+  "semiconductor_ai_capex_yoy",
+  "semiconductor_ai_capex_qoq",
+  "semiconductor_ai_capex_regime_score",
+  "semiconductor_tsmc_revenue_mom",
+  "semiconductor_tsmc_revenue_yoy",
+  "semiconductor_foundry_cycle_score",
+];
 // New automated sources stay out of production training until their historical backfill is complete.
-const DEFAULT_STOCK_EXCLUDED_GROUPS = ["us_equity_vol"];
+const DEFAULT_STOCK_EXCLUDED_GROUPS = ["us_equity_vol", "kr_credit_conditions_raw"];
+// Broad market credit levels degraded validation accuracy; retain only targeted interactions.
+const RAW_KR_CREDIT_CONDITION_FEATURES = [
+  "kr_credit_spread_aa_minus_3y",
+  "kr_cp_91d_rate",
+];
 const BACKFILL_PENDING_FEATURES = [
   "us_fed_funds_rate",
   "us_fed_balance_sheet",
@@ -46,6 +70,11 @@ const FEATURE_SETS = {
     "dxy_close",
     "kr_10y_yield",
     "kr_3y_yield",
+    "kr_base_rate",
+    "kr_credit_spread_aa_minus_3y",
+    "kr_cp_91d_rate",
+    "kr_cpi_yoy",
+    "kr_m2_yoy",
     "kr_10y_change_5d",
     "kr_term_spread_10y_3y",
     "us_10y_yield",
@@ -60,6 +89,9 @@ const FEATURE_SETS = {
     "us_consumer_sentiment",
     "us_industrial_production_yoy",
     "us_retail_sales_yoy",
+    "us_high_yield_spread",
+    "us_10y_breakeven_inflation",
+    "us_10y_real_yield",
     "kr_export_yoy",
     "kr_consumer_sentiment",
     "kr_leading_index_cycle",
@@ -106,6 +138,7 @@ const FEATURE_SETS = {
     "sector_cross_sectional_volatility_5d",
     "sector_return_concentration_top3",
     "sector_trading_value_concentration_top5",
+    ...MACRO_RELEASE_FEATURE_NAMES,
   ],
   stock: [
     "stock_return_1d",
@@ -163,6 +196,17 @@ const FEATURE_SETS = {
     "dxy_close",
     "kr_10y_yield",
     "kr_3y_yield",
+    "kr_base_rate",
+    "kr_credit_spread_aa_minus_3y",
+    "kr_cp_91d_rate",
+    "kr_credit_spread_x_financial",
+    "kr_credit_spread_x_construction",
+    "kr_credit_spread_x_high_debt",
+    "kr_cp_91d_rate_x_financial",
+    "kr_cp_91d_rate_x_construction",
+    "kr_cp_91d_rate_x_high_debt",
+    "kr_cpi_yoy",
+    "kr_m2_yoy",
     "us_10y_yield",
     "us_2y_yield",
     "us_fed_funds_rate",
@@ -173,6 +217,9 @@ const FEATURE_SETS = {
     "us_consumer_sentiment",
     "us_industrial_production_yoy",
     "us_retail_sales_yoy",
+    "us_high_yield_spread",
+    "us_10y_breakeven_inflation",
+    "us_10y_real_yield",
     "kr_export_yoy",
     "kr_consumer_sentiment",
     "kr_leading_index_cycle",
@@ -218,6 +265,12 @@ const FEATURE_SETS = {
     "subgroup_semiconductor_material_flag",
     "subgroup_semiconductor_osat_flag",
     "subgroup_semiconductor_test_flag",
+    "semiconductor_ai_capex_yoy_x_subgroup_semiconductor",
+    "semiconductor_ai_capex_qoq_x_subgroup_semiconductor",
+    "semiconductor_ai_capex_regime_x_subgroup_semiconductor",
+    "semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor",
+    "semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor",
+    "semiconductor_foundry_cycle_x_subgroup_semiconductor",
     "sox_return_1d_x_subgroup_semiconductor",
     "nasdaq_return_1d_x_subgroup_semiconductor",
     "usdkrw_return_1d_x_subgroup_semiconductor",
@@ -253,6 +306,7 @@ const FEATURE_SETS = {
 
 const STOCK_FEATURE_GROUPS = {
   backfill_pending: BACKFILL_PENDING_FEATURES,
+  kr_credit_conditions_raw: RAW_KR_CREDIT_CONDITION_FEATURES,
   investor_ratios: [
     "investor_net_buy_foreign_ratio_1d",
     "investor_net_buy_foreign_ratio_5d",
@@ -316,6 +370,12 @@ const STOCK_FEATURE_GROUPS = {
     "subgroup_semiconductor_material_flag",
     "subgroup_semiconductor_osat_flag",
     "subgroup_semiconductor_test_flag",
+    "semiconductor_ai_capex_yoy_x_subgroup_semiconductor",
+    "semiconductor_ai_capex_qoq_x_subgroup_semiconductor",
+    "semiconductor_ai_capex_regime_x_subgroup_semiconductor",
+    "semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor",
+    "semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor",
+    "semiconductor_foundry_cycle_x_subgroup_semiconductor",
     "sox_return_1d_x_subgroup_semiconductor",
     "nasdaq_return_1d_x_subgroup_semiconductor",
     "usdkrw_return_1d_x_subgroup_semiconductor",
@@ -373,22 +433,92 @@ function isBackfillFeatureGroupEnabled() {
   return String(getEnv("MODEL_ENABLE_BACKFILLED_FEATURES", "false")).toLowerCase() === "true";
 }
 
-function getStockFeatureCandidates() {
+function getStockFeatureCandidates({ naverIndustryNo = null, naverSector = null, inheritedIndustryFeatures = [] } = {}) {
+  naverSector = String(naverSector ?? "").trim();
+  const isNaverSemiconductor = naverSector === "반도체와반도체장비"
+    || String(naverIndustryNo ?? "") === NAVER_SEMICONDUCTOR_INDUSTRY_NO;
+  const isNaverChemical = naverSector === "화학";
   const backfillPendingGroups = isBackfillFeatureGroupEnabled() ? [] : ["backfill_pending"];
   const excludedGroups = [...new Set([
-    ...DEFAULT_STOCK_EXCLUDED_GROUPS,
+    "kr_credit_conditions_raw",
     ...backfillPendingGroups,
     ...parseFeatureGroupOverrides("STOCK_FEATURE_EXCLUDE_GROUPS"),
   ])];
-
   const excludedFeatures = [...new Set(
     excludedGroups.flatMap((group) => STOCK_FEATURE_GROUPS[group] ?? []),
   )];
 
+  const industryOnlyFeatures = new Set([
+    ...INDUSTRY_FEATURE_NAMES,
+    ...BACKFILL_PENDING_FEATURES,
+    ...STOCK_FEATURE_GROUPS.trait_flags,
+    ...STOCK_FEATURE_GROUPS.subgroup,
+    ...STOCK_FEATURE_GROUPS.us_equity_vol,
+    ...SEMICONDUCTOR_EXTERNAL_FEATURES,
+    "wti_return_5d",
+    "brent_return_5d",
+    "copper_return_5d_x_industrial",
+    "china_proxy_return_5d_x_china_sensitive",
+    "gold_return_5d_x_defensive",
+    "kr_credit_spread_x_financial",
+    "kr_credit_spread_x_construction",
+    "kr_credit_spread_x_high_debt",
+    "kr_cp_91d_rate_x_financial",
+    "kr_cp_91d_rate_x_construction",
+    "kr_cp_91d_rate_x_high_debt",
+    "usdkrw_return_1d_x_export_electronics",
+    "sox_return_1d_x_semiconductor",
+    "nasdaq_return_1d_x_semiconductor",
+    "nasdaq_return_1d_x_osat",
+    "sox_return_1d_x_test",
+  ]);
+  const naverProfile = getNaverIndustryDataProfile(naverSector);
+  // Chemical's current factor set is retained until its forecast record is reviewed.
+  // A collector becoming available must not silently add another chemical input.
+  const universalFactors = new Set(["kosdaq_excess_return_vs_kospi", "usdkrw_return_1d", "us_2y_yield", "nasdaq_return_1d"]);
+  const mappedIndustryCandidates = isNaverChemical ? [] : naverProfile.factors.filter(name =>
+    ["collected", "partial"].includes(FACTORS[name]?.status)
+    && (naverSector !== "기계" || inheritedIndustryFeatures.includes(name))
+    && (naverSector !== "전기장비" || inheritedIndustryFeatures.includes(name))
+    && (naverSector !== "통신장비" || inheritedIndustryFeatures.includes(name))
+    && (!name.startsWith("ksic_") || inheritedIndustryFeatures.includes(name))
+    && (!Object.hasOwn(SECTOR_KOSIS_PROXY_CODES, naverSector) || universalFactors.has(name) || inheritedIndustryFeatures.includes(name))
+    && (!['소프트웨어', 'IT서비스'].includes(naverSector) || inheritedIndustryFeatures.includes(name)));
+  const commonCandidates = FEATURE_SETS.stock.filter((name) => (
+    (!Object.hasOwn(FACTORS, name) || universalFactors.has(name))
+    &&
+    !industryOnlyFeatures.has(name)
+    && !name.startsWith("semiconductor_")
+    && !name.startsWith("peer_")
+    && !name.includes("_x_")
+  ));
+  const semiconductorCandidates = isNaverSemiconductor
+    ? [
+      "sox_return_1d",
+      "nasdaq_return_1d",
+      ...STOCK_FEATURE_GROUPS.subgroup,
+      ...SEMICONDUCTOR_EXTERNAL_FEATURES,
+    ]
+    : [];
+  const chemicalCandidates = isNaverChemical
+    ? ["wti_return_5d", "brent_return_5d", "wti_naphtha_spread", "naphtha_dubai_spread"]
+    : [];
+  const industrySpecificCandidates = new Set([...semiconductorCandidates, ...chemicalCandidates, ...mappedIndustryCandidates]);
+
   return {
-    candidates: FEATURE_SETS.stock.filter((name) => !excludedFeatures.includes(name)),
+    candidates: [
+      ...commonCandidates,
+      ...MACRO_RELEASE_FEATURE_NAMES,
+      ...semiconductorCandidates,
+      ...chemicalCandidates,
+      ...mappedIndustryCandidates,
+      ...inheritedIndustryFeatures,
+    ].filter((name, index, all) => all.indexOf(name) === index && (!excludedFeatures.includes(name) || inheritedIndustryFeatures.includes(name))),
     excludedGroups,
     excludedFeatures,
+    industrySpecificCandidates,
+    requiredCandidates: [...new Set([...(isNaverChemical ? ["wti_naphtha_spread", "naphtha_dubai_spread"] : []), ...inheritedIndustryFeatures])],
+    industryFeatureProfile: naverProfile.key,
   };
 }
 
@@ -397,7 +527,7 @@ function chooseFeatureNames(rows, candidates, options = {}) {
   const thresholds = [0.95, 0.9, 0.8, 0.7, 0.6];
   const coverage = Object.fromEntries(
     candidates.map((name) => {
-      const finiteCount = labeledRows.filter((row) => Number.isFinite(Number(row[name]))).length;
+      const finiteCount = labeledRows.filter((row) => row[name] !== null && row[name] !== undefined && row[name] !== "" && Number.isFinite(Number(row[name]))).length;
       return [name, labeledRows.length === 0 ? 0 : finiteCount / labeledRows.length];
     }),
   );
@@ -468,36 +598,165 @@ function filterStockRowsBySelectedSectors(rows, selectedSectorKeySet) {
   return rows.filter((row) => selectedSectorKeySet.has(`${toDateText(row.trade_date)}|${row.sector_code}`));
 }
 
-async function trainOneModel(client, modelType, sourceRows, metadataOverrides = {}) {
-  const rows = sourceRows;
-  const sectorBackfillExcluded = !isBackfillFeatureGroupEnabled();
-  const stockFeatureConfig = modelType === "stock"
-    ? getStockFeatureCandidates()
-    : {
-      candidates: sectorBackfillExcluded
-        ? FEATURE_SETS[modelType].filter((name) => !BACKFILL_PENDING_FEATURES.includes(name))
-        : FEATURE_SETS[modelType],
-      excludedGroups: sectorBackfillExcluded ? ["backfill_pending"] : [],
-      excludedFeatures: sectorBackfillExcluded
-        ? BACKFILL_PENDING_FEATURES.filter((name) => FEATURE_SETS[modelType].includes(name))
-        : [],
+function stableTickerHash(value) {
+  let hash = 2166136261;
+  for (const character of String(value ?? "")) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function toEpochDay(value) {
+  const date = value instanceof Date ? value : new Date(String(value));
+  const timestamp = date.getTime();
+  return Number.isFinite(timestamp) ? Math.floor(timestamp / 86400000) : null;
+}
+
+function applyRecencyWeights(rows) {
+  if (!Number.isFinite(MODEL_RECENCY_HALF_LIFE_DAYS) || MODEL_RECENCY_HALF_LIFE_DAYS <= 0 || rows.length === 0) {
+    return rows;
+  }
+
+  const latestEpochDay = Math.max(...rows.map((row) => toEpochDay(row.trade_date)).filter((value) => value !== null));
+  if (!Number.isFinite(latestEpochDay)) {
+    return rows;
+  }
+
+  return rows.map((row) => {
+    const epochDay = toEpochDay(row.trade_date);
+    const ageDays = epochDay === null ? 0 : Math.max(0, latestEpochDay - epochDay);
+    return {
+      ...row,
+      sample_weight: Math.pow(0.5, ageDays / MODEL_RECENCY_HALF_LIFE_DAYS),
     };
-  const featureSelection = chooseFeatureNames(rows, stockFeatureConfig.candidates, {
-    shouldForceInclude: (name) => modelType === "sector" && name.includes("_x_"),
   });
-  const featureNames = featureSelection.selected;
+}
+
+async function getLatestFeatureDate(client, modelType) {
+  const table = modelType === "sector" ? "sector_feature_daily" : "stock_feature_daily";
+  const { rows } = await client.query(`select max(trade_date)::text as trade_date from ${table}`);
+  return rows[0]?.trade_date ? String(rows[0].trade_date).slice(0, 10) : null;
+}
+
+function sampleStockTrainingRows(rows, modelType) {
+  if (!modelType.startsWith("stock") || !Number.isFinite(MAX_STOCK_TRAINING_ROWS) || rows.length <= MAX_STOCK_TRAINING_ROWS) {
+    return rows;
+  }
+
+  const byDate = new Map();
+  for (const row of rows) {
+    const date = toDateText(row.trade_date);
+    if (!byDate.has(date)) {
+      byDate.set(date, []);
+    }
+    byDate.get(date).push(row);
+  }
+
+  const perDateLimit = Math.max(1, Math.floor(MAX_STOCK_TRAINING_ROWS / byDate.size));
+  const sampled = [];
+  for (const dateRows of byDate.values()) {
+    dateRows
+      .sort((left, right) => stableTickerHash(left.entity_key) - stableTickerHash(right.entity_key))
+      .slice(0, perDateLimit)
+      .forEach((row) => sampled.push(row));
+  }
+  return sampled;
+}
+
+async function trainOneModel(client, modelType, sourceRows, metadataOverrides = {}, activate = true) {
+  const rows = applyRecencyWeights(sampleStockTrainingRows(sourceRows, modelType));
+  const dataAsOf = await getLatestFeatureDate(client, modelType);
+  const sectorBackfillExcluded = !isBackfillFeatureGroupEnabled();
+  const horizonDays = modelType === "stock_1d" ? 1 : modelType === "stock_20d" ? 20 : modelType === "stock_60d" ? 60 : 5;
+  const industryModel = modelType.startsWith("stock") && metadataOverrides.selectionMode === "industry_selected_stock" && metadataOverrides.naverSector
+    ? (await client.query(`select model_version, metadata->'featureNames' as feature_names
+        from model_registry where status='active' and model_type=$1 and metadata->>'naverSector'=$2
+        order by created_at desc limit 1`, [`naver_industry_${horizonDays}d`, metadataOverrides.naverSector])).rows[0]
+    : null;
+  const inheritedIndustryFeatures = Array.isArray(industryModel?.feature_names) ? industryModel.feature_names : [];
+  const stockFeatureConfig = modelType.startsWith("stock")
+    ? getStockFeatureCandidates({
+      naverIndustryNo: metadataOverrides.naverIndustryNo,
+      naverSector: metadataOverrides.naverSector,
+      inheritedIndustryFeatures,
+    })
+    : {
+      candidates: FEATURE_SETS[modelType].filter((name) => ![
+        ...(sectorBackfillExcluded ? BACKFILL_PENDING_FEATURES : []),
+        ...RAW_KR_CREDIT_CONDITION_FEATURES,
+      ].includes(name)),
+      excludedGroups: [
+        ...(sectorBackfillExcluded ? ["backfill_pending"] : []),
+        "kr_credit_conditions_raw",
+      ],
+      excludedFeatures: [
+        ...(sectorBackfillExcluded ? BACKFILL_PENDING_FEATURES : []),
+        ...RAW_KR_CREDIT_CONDITION_FEATURES,
+      ].filter((name) => FEATURE_SETS[modelType].includes(name)),
+    };
+  if (metadataOverrides.selectionMode === "industry_selected_stock") fillBoundedFeatureGaps(rows);
+  const featureSelection = chooseFeatureNames(rows, stockFeatureConfig.candidates, {
+    shouldForceInclude: (name, coverage) => (
+      (modelType === "sector" && coverage > 0 && name.includes("_x_"))
+      || (stockFeatureConfig.industrySpecificCandidates?.has(name) && coverage >= 0.75)
+    ),
+  });
+  const recentFeatureRows = metadataOverrides.selectionMode === "industry_selected_stock" && metadataOverrides.ticker
+    ? (await client.query(`select to_jsonb(feature) as values
+        from stock_feature_daily feature where feature.ticker=$1
+          and feature.trade_date<=$2::date order by feature.trade_date desc limit 4`,
+      [metadataOverrides.ticker, dataAsOf])).rows.reverse().map((row) => row.values)
+    : [];
+  const latestFallbacks = fillBoundedFeatureGaps(recentFeatureRows)
+    .filter((entry) => entry.tradeDate === dataAsOf);
+  const latestFeatureValues = recentFeatureRows.at(-1)?.trade_date === dataAsOf
+    ? recentFeatureRows.at(-1) : null;
+  // Historical coverage alone is insufficient: an optional input must also
+  // exist on the date when this model will issue its next prediction.
+  const latestUnavailableCandidates = latestFeatureValues
+    ? featureSelection.selected.filter((name) => Object.hasOwn(latestFeatureValues, name)
+      && (latestFeatureValues[name] === null || latestFeatureValues[name] === undefined
+        || !Number.isFinite(Number(latestFeatureValues[name]))))
+    : [];
+  const featureNames = [...new Set([
+    ...featureSelection.selected.filter((name) => !latestUnavailableCandidates.includes(name)),
+    ...(stockFeatureConfig.requiredCandidates ?? []),
+  ])];
+  const completeTrainingRows = rows.filter((row) => (
+    (row.label === 0 || row.label === 1)
+    && featureNames.every((name) => row[name] !== null && row[name] !== undefined && row[name] !== "" && Number.isFinite(Number(row[name])))
+  ));
   const trainingRunId = `${modelType}-training-${Date.now()}`;
-  const modelVersion = `${modelType}-baseline-${Date.now()}`;
+  const modelVersion = `${modelType}-baseline-${modelVersionSuffix()}`;
   const startedAt = new Date().toISOString();
 
   const trainedFrom = rows[0]?.trade_date ?? null;
   const trainedTo = rows.at(-1)?.trade_date ?? null;
 
   try {
-    const { model, metrics } = trainLogisticRegression(rows, featureNames, {
-      learningRate: modelType === "stock" ? 0.03 : 0.05,
-      iterations: modelType === "stock" ? 12 : 20,
-      batchSize: modelType === "stock" ? 4096 : 2048,
+    if (metadataOverrides.selectionMode === "industry_selected_stock") {
+      if (!latestFeatureValues) {
+        throw new Error(`No current stock feature row for ${metadataOverrides.ticker} on ${dataAsOf}`);
+      }
+      const missingRequired = stockFeatureConfig.requiredCandidates?.filter((name) => !(name in (rows.at(-1) ?? {})) || featureSelection.coverage[name] === 0) ?? [];
+      if (missingRequired.length) {
+        throw new Error(`Active industry factors unavailable for ${metadataOverrides.ticker} ${horizonDays}D: ${missingRequired.join(", ")}`);
+      }
+    }
+    if (metadataOverrides.selectionMode === "industry_selected_stock" && completeTrainingRows.length < 120) {
+      throw new Error(`Not enough complete-case rows for industry-selected model (required: 120, available: ${completeTrainingRows.length}).`);
+    }
+    const fit = metadataOverrides.selectionMode === "industry_selected_stock"
+      ? (input, names, options) => fitMaturedRows(input, names, horizonDays, options)
+      : trainLogisticRegression;
+    const feedback = metadataOverrides.ticker
+      ? await getFeedbackSummary(client, {ticker:metadataOverrides.ticker,horizon:horizonDays,asOf:dataAsOf})
+      : null;
+    const { model, metrics } = fit(completeTrainingRows, featureNames, {
+      learningRate: modelType.startsWith("stock") ? 0.03 : 0.05,
+      iterations: modelType.startsWith("stock") ? 12 : 20,
+      batchSize: modelType.startsWith("stock") ? 4096 : 2048,
       l2: 0.0005,
       splitRatio: 0.8,
     });
@@ -505,20 +764,40 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
     await saveModelRegistry(client, {
       model_version: modelVersion,
       model_type: modelType,
-      feature_version: "v1",
-      horizon_days: 5,
+      feature_version: "v2",
+      horizon_days: modelType === "stock_1d" ? 1 : modelType === "stock_20d" ? 20 : modelType === "stock_60d" ? 60 : 5,
       trained_from: trainedFrom,
       trained_to: trainedTo,
-      status: "active",
+      status: activate ? "active" : "candidate",
       metadata: {
         algorithm: "logistic_regression",
+        feedback,
+        modelIndustryTaxonomy: TAXONOMY_VERSION,
+        modelIndustryMode: "asof",
         featureNames,
-        skippedFeatureNames: featureSelection.skipped,
+        inheritedIndustryModelVersion: industryModel?.model_version ?? null,
+        inheritedIndustryFeatures,
+        macroReleaseFeatures: {
+          sourceTable: "macro_release_signal_daily",
+          indicators: RELEASE_INDICATORS.map(({ key, country }) => ({ key, country })),
+          fields: ["event_<indicator>_surprise", "event_<indicator>_present"],
+          surprise: "actual-minus-forecast, decayed by half every five trading sessions",
+          availableForTradingDays: 20,
+        },
+        skippedFeatureNames: [...new Set([...featureSelection.skipped, ...latestUnavailableCandidates])].filter((name) => !featureNames.includes(name)),
+        latestFeatureFallbacks: latestFallbacks.filter((entry) => featureNames.includes(entry.feature)),
         featureCoverage: featureSelection.coverage,
         excludedFeatureGroups: stockFeatureConfig.excludedGroups,
         excludedFeatures: stockFeatureConfig.excludedFeatures,
         sourceRowCount: sourceRows.length,
         sampledRowCount: rows.length,
+        usableTrainingRowCount: completeTrainingRows.length,
+        industryFeatureProfile: stockFeatureConfig.industryFeatureProfile ?? null,
+        dataAsOf,
+        recencyWeighting: {
+          enabled: Number.isFinite(MODEL_RECENCY_HALF_LIFE_DAYS) && MODEL_RECENCY_HALF_LIFE_DAYS > 0,
+          halfLifeDays: MODEL_RECENCY_HALF_LIFE_DAYS,
+        },
         model,
         metrics,
         ...metadataOverrides,
@@ -543,23 +822,29 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
       metrics,
     };
   } catch (error) {
+    console.error(JSON.stringify({ diagnostic: "individual-training-failure", modelType, ticker: metadataOverrides.ticker ?? null, sourceRows: sourceRows.length, usableRows: rows.length, selectedFeatures: featureNames.length, positiveLabels: rows.filter((row) => Number(row.label) === 1).length, negativeLabels: rows.filter((row) => Number(row.label) === 0).length, error: error instanceof Error ? error.message : String(error) }));
     await saveModelRegistry(client, {
       model_version: modelVersion,
       model_type: modelType,
       feature_version: "v1",
-      horizon_days: 5,
+      horizon_days: modelType === "stock_1d" ? 1 : modelType === "stock_20d" ? 20 : modelType === "stock_60d" ? 60 : 5,
       trained_from: trainedFrom,
       trained_to: trainedTo,
       status: "failed",
       metadata: {
         algorithm: "logistic_regression",
+        modelIndustryTaxonomy: TAXONOMY_VERSION,
+        modelIndustryMode: "asof",
         featureNames,
-        skippedFeatureNames: featureSelection.skipped,
+        skippedFeatureNames: [...new Set([...featureSelection.skipped, ...latestUnavailableCandidates])],
         featureCoverage: featureSelection.coverage,
         excludedFeatureGroups: stockFeatureConfig.excludedGroups,
         excludedFeatures: stockFeatureConfig.excludedFeatures,
         sourceRowCount: sourceRows.length,
         sampledRowCount: rows.length,
+        usableTrainingRowCount: completeTrainingRows.length,
+        industryFeatureProfile: stockFeatureConfig.industryFeatureProfile ?? null,
+        dataAsOf,
         error: error instanceof Error ? error.message : String(error),
         ...metadataOverrides,
       },
@@ -580,24 +865,49 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
 }
 
 async function run() {
+  const requestedModelType = process.argv
+    .find((argument) => argument.startsWith("--modelType="))
+    ?.split("=")[1] ?? null;
+  const activate = !process.argv.includes("--candidate");
+  const requestedTicker = process.argv.find((argument) => argument.startsWith("--ticker="))?.split("=")[1] ?? null;
+  const requestedBusinessGroup = process.argv.find((argument) => argument.startsWith("--businessGroup="))?.split("=")[1] ?? null;
+  const requestedNaverSector = process.argv.find((argument) => argument.startsWith("--naverSector="))?.split("=")[1] ?? null;
+  const requestedNaverIndustryNo = process.argv.find((argument) => argument.startsWith("--naverIndustryNo="))?.split("=")[1] ?? null;
   const result = await withClient(async (client) => {
+    if (requestedTicker && requestedModelType?.startsWith("stock")) {
+      const sourceRows = await getTrainingDataset(client, requestedModelType, { ticker: requestedTicker, businessGroup: requestedBusinessGroup, selectedIndustryModel: true });
+      await attachStockIndustryNews(client, sourceRows);
+      return { stock: await trainOneModel(client, requestedModelType, sourceRows, { selectionMode: "industry_selected_stock", ticker: requestedTicker, businessGroup: requestedBusinessGroup, officialIndustrySource: "NAVER", naverIndustryNo: requestedNaverIndustryNo, naverSector: requestedNaverSector }, activate) };
+    }
+    if (requestedModelType === "stock_1d") {
+      const stockOneDaySourceRows = await getTrainingDataset(client, "stock_1d");
+      const stockOneDay = await trainOneModel(client, "stock_1d", stockOneDaySourceRows, {
+        selectionMode: "all_financially_eligible_stocks",
+        predictionTiming: "after_close_for_next_trading_day",
+      }, activate);
+      return { stockOneDay };
+    }
+
+    if (requestedModelType === "stock") {
+      const stockSourceRows = await getTrainingDataset(client, "stock");
+      const stock = await trainOneModel(client, "stock", stockSourceRows, {
+        selectionMode: "all_financially_eligible_stocks",
+      }, activate);
+      return { stock };
+    }
+
     const sectorSourceRows = await getTrainingDataset(client, "sector");
-    const sector = await trainOneModel(client, "sector", sectorSourceRows);
-    const sectorModel = sector.metadata?.model;
-
+    const sector = await trainOneModel(client, "sector", sectorSourceRows, {}, activate);
     const stockSourceRows = await getTrainingDataset(client, "stock");
-    const selectedSectorKeySet = buildSelectedSectorKeySet(sectorSourceRows, sectorModel, STOCK_PREDICTION_TOP_SECTOR_COUNT);
-    const filteredStockRows = filterStockRowsBySelectedSectors(stockSourceRows, selectedSectorKeySet);
-
-    const stock = await trainOneModel(client, "stock", filteredStockRows, {
-      selectionMode: "top_sectors_only",
-      selectorModelType: "sector",
-      selectorModelVersion: sector.modelVersion,
-      selectedSectorCount: STOCK_PREDICTION_TOP_SECTOR_COUNT,
-      selectedDateSectorPairs: selectedSectorKeySet.size,
-      preFilterSourceRowCount: stockSourceRows.length,
-    });
-    return { sector, stock };
+    const stock = await trainOneModel(client, "stock", stockSourceRows, {
+      selectionMode: "all_financially_eligible_stocks",
+    }, activate);
+    const stockOneDaySourceRows = await getTrainingDataset(client, "stock_1d");
+    const stockOneDay = await trainOneModel(client, "stock_1d", stockOneDaySourceRows, {
+      selectionMode: "all_financially_eligible_stocks",
+      predictionTiming: "after_close_for_next_trading_day",
+    }, activate);
+    return { sector, stock, stockOneDay };
   });
 
   console.log(JSON.stringify(result, null, 2));

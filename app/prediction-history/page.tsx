@@ -156,14 +156,15 @@ export default async function PredictionHistoryPage({ searchParams }: Prediction
           <p className="eyebrow">History</p>
           <h1>Prediction history detail</h1>
           <p className="hero-copy">
-            Predicted probability and realized 5-day return are shown separately. The charts aggregate daily
-            prediction rows from the active sector and stock models.
+            Daily 5D sector/stock and 1D stock predictions are stored separately. Expected return is calibrated
+            from validation-period outcomes and actual return is filled after the relevant horizon ends.
           </p>
         </div>
         <div className="hero-meta">
           <span>active sector model</span>
           <strong>{detail.activeSectorModelVersion ?? "-"}</strong>
-          <small>Active stock model {detail.activeStockModelVersion ?? "-"}</small>
+          <small>Active 5D stock model {detail.activeStockModelVersion ?? "-"}</small>
+          <small>Active 1D stock model {detail.activeStockOneDayModelVersion ?? "-"}</small>
         </div>
       </section>
 
@@ -338,7 +339,9 @@ export default async function PredictionHistoryPage({ searchParams }: Prediction
               <span>Date</span>
               <span>Type</span>
               <span>Name</span>
+              <span>Horizon</span>
               <span>Pred.</span>
+              <span>Expected</span>
               <span>Actual</span>
               <span>Status</span>
             </div>
@@ -352,10 +355,12 @@ export default async function PredictionHistoryPage({ searchParams }: Prediction
                   </span>
                   <span>
                     <strong>{row.displayName}</strong>
-                    <small>{row.entityType === "stock" ? row.sectorName ?? "-" : row.entityKey}</small>
+                    <small>{row.entityType.startsWith("stock") ? row.sectorName ?? "-" : row.entityKey}</small>
                   </span>
+                  <span>{row.horizonDays}D</span>
                   <span>{formatRatio(row.predictedProbability)}</span>
-                  <span>{row.evaluated ? formatPercent(row.actualExcessReturn5d) : "-"}</span>
+                  <span>{formatPercent(row.expectedReturn)}</span>
+                  <span>{row.evaluated ? formatPercent(row.actualReturn) : "-"}</span>
                   <span>
                     <strong>{formatStatus(row.hitFlag, row.evaluated)}</strong>
                     <small>{row.modelVersion}</small>

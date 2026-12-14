@@ -1,0 +1,1 @@
+import {closePool,withClient} from './lib/db.mjs'; import {readText} from './lib/files.mjs'; try{await withClient(async c=>c.query(await readText('sql/004_model-scope.sql'))); console.log('Model scope columns applied.')}catch(e){console.error(e.message);process.exitCode=1}finally{await closePool()}

@@ -90,6 +90,13 @@ function toCompactMonth(dateText) {
   return dateText.replaceAll("-", "").slice(0, 6);
 }
 
+function shiftMonth(yearMonth, deltaMonths) {
+  const year = Number(yearMonth.slice(0, 4));
+  const month = Number(yearMonth.slice(4, 6));
+  const date = new Date(Date.UTC(year, month - 1 + deltaMonths, 1));
+  return `${date.getUTCFullYear()}${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 function toNumber(value) {
   if (value === null || value === undefined) {
     return null;
@@ -247,6 +254,15 @@ function buildMonthlyCarryMap(tradeDates, monthlyRows, valueBuilder) {
   return payloadByDate;
 }
 
+function buildReleasedMonthlyCarryMap(tradeDates, monthlyRows, valueBuilder, releaseLagMonths = 1) {
+  const byMonth = new Map(monthlyRows.map((row) => [row.month, row]));
+  return new Map(tradeDates.map((tradeDate) => {
+    const releaseMonth = shiftMonth(toCompactMonth(tradeDate), -releaseLagMonths);
+    const current = byMonth.get(releaseMonth) ?? null;
+    return [tradeDate, current ? valueBuilder(current, monthlyRows) : null];
+  }));
+}
+
 async function getTradeDates(client, fromDate, toDate) {
   const result = await client.query(
     `
@@ -289,6 +305,9 @@ async function run() {
     const krLeadingRows = await fetchEcosMonthlySeries(getEcosSeriesConfig("ECOS_KR_LEADING_INDEX"), args.from, toDate);
     const krUnemploymentRows = await fetchEcosMonthlySeries(getEcosSeriesConfig("ECOS_KR_UNEMPLOYMENT"), args.from, toDate);
     const krManufacturingRows = await fetchEcosMonthlySeries(getEcosSeriesConfig("ECOS_KR_MANUFACTURING_BSI"), args.from, toDate);
+    const krBaseRateRows = await fetchEcosMonthlySeries(getEcosSeriesConfig("ECOS_KR_BASE_RATE", { statCode: "722Y001", itemCode1: "0101000" }), args.from, toDate);
+    const krCpiRows = await fetchEcosMonthlySeries(getEcosSeriesConfig("ECOS_KR_CPI", { statCode: "901Y009", itemCode1: "0" }), args.from, toDate);
+    const krM2Rows = await fetchEcosMonthlySeries(getEcosSeriesConfig("ECOS_KR_M2", { statCode: "161Y005", itemCode1: "BBHS00" }), args.from, toDate);
 
     const exportMap = buildMonthlyCarryMap(targetTradeDates, krExportRows, (current, allRows) => {
       const previousYearMonth = shiftYearMonth(current.month, -1);
@@ -299,6 +318,15 @@ async function run() {
     const leadingMap = buildMonthlyCarryMap(targetTradeDates, krLeadingRows, (current) => current.value);
     const unemploymentMap = buildMonthlyCarryMap(targetTradeDates, krUnemploymentRows, (current) => current.value / 100);
     const manufacturingMap = buildMonthlyCarryMap(targetTradeDates, krManufacturingRows, (current) => current.value);
+    const baseRateMap = buildMonthlyCarryMap(targetTradeDates, krBaseRateRows, (current) => current.value / 100);
+    const cpiMap = buildReleasedMonthlyCarryMap(targetTradeDates, krCpiRows, (current, rows) => {
+      const prior = rows.find((row) => row.month === shiftYearMonth(current.month, -1));
+      return prior && prior.value !== 0 ? computeReturn(current.value, prior.value) : null;
+    });
+    const m2Map = buildReleasedMonthlyCarryMap(targetTradeDates, krM2Rows, (current, rows) => {
+      const prior = rows.find((row) => row.month === shiftYearMonth(current.month, -1));
+      return prior && prior.value !== 0 ? computeReturn(current.value, prior.value) : null;
+    });
 
     let upserted = 0;
     for (const tradeDate of targetTradeDates) {
@@ -322,6 +350,11 @@ async function run() {
       if (manufacturingMap.has(tradeDate)) {
         payload.kr_manufacturing_bsi = manufacturingMap.get(tradeDate);
       }
+      if (baseRateMap.has(tradeDate)) {
+        payload.kr_base_rate = baseRateMap.get(tradeDate);
+      }
+      if (cpiMap.get(tradeDate) !== null) payload.kr_cpi_yoy = cpiMap.get(tradeDate);
+      if (m2Map.get(tradeDate) !== null) payload.kr_m2_yoy = m2Map.get(tradeDate);
 
       const keys = Object.keys(payload).filter((key) => key !== "trade_date");
       if (keys.length === 0) {

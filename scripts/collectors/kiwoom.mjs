@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { open, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { getEnv } from "../lib/env.mjs";
 import { fetchJson, minusDays, toCompactDate } from "../lib/http.mjs";
 import { withClient } from "../lib/db.mjs";
@@ -15,14 +18,15 @@ function getKiwoomEndpoint(name, fallback) {
   return getEnv(name, fallback);
 }
 
-let lastKiwoomRequestAt = 0;
 let cachedKiwoomAccessToken = null;
 let cachedKiwoomAccessTokenExpiresAt = 0;
 let kiwoomAccessTokenPromise = null;
 
-function getKiwoomMinIntervalMs(envName = "KIWOOM_MIN_INTERVAL_MS", fallback = "300") {
+const MIN_KIWOOM_INTERVAL_MS = 350;
+
+function getKiwoomMinIntervalMs(envName = "KIWOOM_MIN_INTERVAL_MS", fallback = "350") {
   const configured = Number(getEnv(envName, fallback));
-  return Number.isFinite(configured) && configured > 0 ? configured : 300;
+  return Math.max(MIN_KIWOOM_INTERVAL_MS, Number.isFinite(configured) && configured > 0 ? configured : MIN_KIWOOM_INTERVAL_MS);
 }
 
 function getKiwoomRetryCount() {
@@ -35,23 +39,84 @@ function getKiwoomRetryBackoffMs() {
   return Number.isFinite(configured) && configured > 0 ? configured : 1500;
 }
 
+function getKiwoomTransientRetryBackoffMs() {
+  const configured = Number(getEnv("KIWOOM_TRANSIENT_RETRY_BACKOFF_MS", "10000"));
+  return Number.isFinite(configured) && configured >= 0 ? configured : 10000;
+}
+
+function isRetryableKiwoomError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return error?.kiwoomRateLimited === true || error instanceof SyntaxError
+    || /HTTP (429|5\d\d)\b|fetch failed|ECONNRESET|ETIMEDOUT|AbortError/i.test(message);
+}
+
+function getKiwoomRetryDelayMs(error, backoffMs, attempt) {
+  const message = error instanceof Error ? error.message : String(error);
+  const providerFailure = error instanceof SyntaxError || /HTTP 5\d\d\b/i.test(message);
+  const rateLimited = error?.kiwoomRateLimited === true || /HTTP 429\b/i.test(message);
+  return (providerFailure ? Math.max(backoffMs, getKiwoomTransientRetryBackoffMs())
+    : rateLimited ? Math.max(backoffMs, 1200) : backoffMs) * (attempt + 1);
+}
+
+function kiwoomRetryReason(error) {
+  if (error instanceof SyntaxError) return "non_json";
+  if (error?.kiwoomRateLimited) return "provider_rate_limit";
+  const message = error instanceof Error ? error.message : String(error);
+  return message.match(/HTTP (429|5\d\d)\b/i)?.[0] ?? (error instanceof Error ? error.name : "network");
+}
+
 function getKiwoomTokenTtlMs() {
   const configured = Number(getEnv("KIWOOM_TOKEN_TTL_MS", "1800000"));
   return Number.isFinite(configured) && configured > 0 ? configured : 1800000;
 }
 
+function kiwoomRateFiles() {
+  // All processes using the same Kiwoom app key reserve from one schedule.
+  const key = createHash("sha256").update(`${getKiwoomBaseUrl()}|${getEnv("KIWOOM_APP_KEY", "")}`).digest("hex").slice(0, 24);
+  const prefix = path.join(tmpdir(), `stock-anal-kiwoom-${key}`);
+  return { lock: `${prefix}.lock`, state: `${prefix}.state` };
+}
+
 async function throttleKiwoomRequest() {
-  const minIntervalMs = getKiwoomMinIntervalMs();
-  const now = Date.now();
-  const waitMs = lastKiwoomRequestAt + minIntervalMs - now;
-
-  if (waitMs > 0) {
-    await new Promise((resolve) => {
-      setTimeout(resolve, waitMs);
-    });
+  const files = kiwoomRateFiles();
+  let lock;
+  for (;;) {
+    try {
+      lock = await open(files.lock, "wx");
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      // A killed process can leave its short-lived lock file behind.
+      const age = await stat(files.lock).then(info => Date.now() - info.mtimeMs).catch(() => 0);
+      if (age > 30000) await unlink(files.lock).catch(() => {});
+      await sleep(20);
+    }
   }
+  let scheduledAt;
+  try {
+    const saved = await readFile(files.state, "utf8").catch(error => {
+      if (error?.code === "ENOENT") return "0";
+      throw error;
+    });
+    const nextAllowedAt = Number(saved);
+    scheduledAt = Math.max(Date.now(), Number.isFinite(nextAllowedAt) ? nextAllowedAt : 0);
+    await writeFile(files.state, String(scheduledAt + getKiwoomMinIntervalMs()));
+  } finally {
+    await lock.close();
+    await unlink(files.lock).catch(() => {});
+  }
+  await sleep(Math.max(0, scheduledAt - Date.now()));
+}
 
-  lastKiwoomRequestAt = Date.now();
+function validateKiwoomPayload(payload, apiId) {
+  const code = payload?.return_code;
+  if (code === undefined || code === null || Number(code) === 0) return payload;
+  const message = String(payload?.return_msg ?? "unknown error").slice(0, 300);
+  const error = new Error(`Kiwoom ${apiId} return_code=${code}: ${message}`);
+  const embeddedCode = message.match(/\[(1700|1701|1702):|CODE=(1700|1701|1702)/)?.slice(1).find(Boolean);
+  error.kiwoomRateLimited = [1700, 1701, 1702].includes(Number(code)) || Boolean(embeddedCode)
+    || /제어\s*오류|(?:호출|조회|요청|접속|초당).*?(?:제한|초과|제어)|rate\s*limit|too many requests|exceed/i.test(message);
+  throw error;
 }
 
 async function sleep(ms) {
@@ -627,7 +692,7 @@ async function getKiwoomAccessToken() {
       await throttleKiwoomRequest();
 
       try {
-        const payload = await fetchJson(url, {
+        const payload = validateKiwoomPayload(await fetchJson(url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json;charset=UTF-8",
@@ -637,7 +702,7 @@ async function getKiwoomAccessToken() {
             appkey: appKey,
             secretkey: secretKey,
           }),
-        });
+        }), "oauth2/token");
 
         const token = payload?.token ?? payload?.access_token ?? null;
         if (!token) {
@@ -649,15 +714,14 @@ async function getKiwoomAccessToken() {
         cachedKiwoomAccessTokenExpiresAt = Date.now() + tokenTtlMs;
         return token;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        const isRateLimit = message.includes("HTTP 429");
         const isLastAttempt = attempt === retryCount;
 
-        if (!isRateLimit || isLastAttempt) {
+        if (!isRetryableKiwoomError(error) || isLastAttempt) {
           throw error;
         }
 
-        await sleep(retryBackoffMs * (attempt + 1));
+        console.warn(`[kiwoom] transient token response; retry ${attempt + 1}/${retryCount} reason=${kiwoomRetryReason(error)}`);
+        await sleep(getKiwoomRetryDelayMs(error, retryBackoffMs, attempt));
       }
     }
 
@@ -681,7 +745,7 @@ async function postKiwoomJson(endpoint, apiId, token, body, contYn = "N", nextKe
     await throttleKiwoomRequest();
 
     try {
-      return await fetchJson(url, {
+      return validateKiwoomPayload(await fetchJson(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json;charset=UTF-8",
@@ -691,17 +755,16 @@ async function postKiwoomJson(endpoint, apiId, token, body, contYn = "N", nextKe
           "api-id": apiId,
         },
         body: JSON.stringify(body),
-      });
+      }), apiId);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const isRateLimit = message.includes("HTTP 429");
       const isLastAttempt = attempt === retryCount;
 
-      if (!isRateLimit || isLastAttempt) {
+      if (!isRetryableKiwoomError(error) || isLastAttempt) {
         throw error;
       }
 
-      await sleep(retryBackoffMs * (attempt + 1));
+      console.warn(`[kiwoom] transient response; retry ${attempt + 1}/${retryCount} api=${apiId} reason=${kiwoomRetryReason(error)}`);
+      await sleep(getKiwoomRetryDelayMs(error, retryBackoffMs, attempt));
     }
   }
 
@@ -741,14 +804,15 @@ export async function collectKiwoomForeignOwnership(tradeDate, options = {}) {
   const minIntervalMs = getForeignOwnershipMinIntervalMs();
   const maxConsecutiveFailures = getForeignOwnershipMaxConsecutiveFailures();
   let consecutiveFailures = 0;
+  let lastForeignOwnershipRequestAt = 0;
 
   for (const ticker of tickers) {
     const now = Date.now();
-    const waitMs = lastKiwoomRequestAt + minIntervalMs - now;
+    const waitMs = lastForeignOwnershipRequestAt + minIntervalMs - now;
     if (waitMs > 0) {
       await sleep(waitMs);
     }
-    lastKiwoomRequestAt = Date.now();
+    lastForeignOwnershipRequestAt = Date.now();
 
     let payload;
     try {

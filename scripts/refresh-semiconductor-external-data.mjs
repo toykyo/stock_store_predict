@@ -3,7 +3,10 @@ import {
   collectSemiconductorAiCapexFactors,
   collectSemiconductorFoundryProxyFactors,
 } from "./collectors/semiconductor-external.mjs";
-import { upsertSemiconductorExternalFactorRows } from "./repositories/semiconductor-external.mjs";
+import {
+  upsertSemiconductorAiCapexEventRows,
+  upsertSemiconductorExternalFactorRows,
+} from "./repositories/semiconductor-external.mjs";
 import { upsertMarketDailyFactors } from "./repositories/market-daily-factors.mjs";
 import { refreshMacroLayer } from "./repositories/macro-indicators.mjs";
 
@@ -57,6 +60,10 @@ async function main() {
       await upsertSemiconductorExternalFactorRows(client, rawRows);
     }
 
+    if ((ai.eventRows?.length ?? 0) > 0) {
+      await upsertSemiconductorAiCapexEventRows(client, ai.eventRows);
+    }
+
     if (Object.keys(mergedRow).length > 1) {
       await upsertMarketDailyFactors(client, mergedRow);
     }
@@ -77,6 +84,7 @@ async function main() {
       rawRows: foundry.rows?.length ?? 0,
     },
     rawRows: rawRows.length,
+    aiCapexEvents: ai.eventRows?.length ?? 0,
     marketColumnsApplied: Object.keys(mergedRow).filter((key) => key !== "trade_date"),
   }, null, 2));
 }

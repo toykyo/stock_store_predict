@@ -25,6 +25,68 @@ export async function ensureSemiconductorExternalFactorTable(client) {
   `);
 }
 
+export async function ensureSemiconductorAiCapexEventTable(client) {
+  await client.query(`
+    create table if not exists semiconductor_ai_capex_event (
+      company varchar(20) not null,
+      concept_name varchar(160) not null,
+      fiscal_year integer not null,
+      fiscal_period varchar(10) not null,
+      form varchar(20),
+      period_end date not null,
+      announcement_date date not null,
+      capex_value numeric(24, 6) not null,
+      source_url text,
+      note text,
+      collected_at timestamp not null default current_timestamp,
+      primary key (company, concept_name, fiscal_year, fiscal_period, period_end)
+    );
+
+    create index if not exists idx_semiconductor_ai_capex_event_announcement
+      on semiconductor_ai_capex_event (announcement_date desc, company);
+  `);
+}
+
+export async function upsertSemiconductorAiCapexEventRows(client, rows) {
+  if (!rows || rows.length === 0) {
+    return;
+  }
+
+  await ensureSemiconductorAiCapexEventTable(client);
+
+  for (const rawRow of rows) {
+    const row = normalizePayload(rawRow);
+    await client.query(
+      `
+        insert into semiconductor_ai_capex_event (
+          company, concept_name, fiscal_year, fiscal_period, form, period_end,
+          announcement_date, capex_value, source_url, note, collected_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, current_timestamp)
+        on conflict (company, concept_name, fiscal_year, fiscal_period, period_end) do update
+        set form = excluded.form,
+            announcement_date = least(semiconductor_ai_capex_event.announcement_date, excluded.announcement_date),
+            capex_value = excluded.capex_value,
+            source_url = excluded.source_url,
+            note = excluded.note,
+            collected_at = current_timestamp
+      `,
+      [
+        row.company,
+        row.concept_name,
+        row.fiscal_year,
+        row.fiscal_period,
+        row.form ?? null,
+        row.period_end,
+        row.announcement_date,
+        row.capex_value,
+        row.source_url ?? null,
+        row.note ?? null,
+      ],
+    );
+  }
+}
+
 export async function upsertSemiconductorExternalFactorRows(client, rows) {
   if (!rows || rows.length === 0) {
     return;

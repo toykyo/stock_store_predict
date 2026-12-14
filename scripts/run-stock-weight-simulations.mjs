@@ -3,11 +3,21 @@ import { join } from "node:path";
 
 import { closePool, withClient } from "./lib/db.mjs";
 import { predictProbability } from "./lib/logistic-regression.mjs";
-import { getActiveModels, getHistoricalPredictionFeatureRows } from "./repositories/prediction-pipeline.mjs";
+import {
+  getActiveModels,
+  getHistoricalPredictionDates,
+  getHistoricalPredictionFeatureRows,
+} from "./repositories/prediction-pipeline.mjs";
 
 const ARTIFACT_DIR = "artifacts/ablation-history";
 const HISTORY_FILE = "stock-weight-simulation-history.jsonl";
 const TOP_N = 20;
+const SEMICONDUCTOR_GRID_WEIGHTS = [0.01, 0.02, 0.03];
+
+function readArgument(name) {
+  const prefix = `--${name}=`;
+  return process.argv.find((argument) => argument.startsWith(prefix))?.slice(prefix.length) ?? null;
+}
 
 const GROUP_DEFINITIONS = {
   theme: [
@@ -48,10 +58,21 @@ const GROUP_DEFINITIONS = {
     { feature: "investor_net_buy_retail_ratio_5d", direction: -1 },
     { feature: "investor_net_buy_retail_ratio_20d", direction: -1 },
   ],
+  semiconductor_external: [
+    { feature: "semiconductor_ai_capex_yoy_x_subgroup_semiconductor", direction: 1 },
+    { feature: "semiconductor_ai_capex_qoq_x_subgroup_semiconductor", direction: 1 },
+    { feature: "semiconductor_ai_capex_regime_x_subgroup_semiconductor", direction: 1 },
+    { feature: "semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor", direction: 1 },
+    { feature: "semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor", direction: 1 },
+    { feature: "semiconductor_foundry_cycle_x_subgroup_semiconductor", direction: 1 },
+  ],
 };
 
 const EXPERIMENTS = [
   { id: "baseline", description: "Probability only baseline", weights: {} },
+  { id: "semiconductor_external_001", description: "Semiconductor external signal +0.01", weights: { semiconductor_external: 0.01 } },
+  { id: "semiconductor_external_002", description: "Semiconductor external signal +0.02", weights: { semiconductor_external: 0.02 } },
+  { id: "semiconductor_external_003", description: "Semiconductor external signal +0.03", weights: { semiconductor_external: 0.03 } },
   { id: "theme_002", description: "Theme signal +0.02", weights: { theme: 0.02 } },
   { id: "theme_005", description: "Theme signal +0.05", weights: { theme: 0.05 } },
   { id: "foreign_ownership_002", description: "Foreign ownership +0.02", weights: { foreign_ownership: 0.02 } },
@@ -201,6 +222,61 @@ const EXPERIMENTS = [
   },
 ];
 
+function buildSemiconductorExperiments() {
+  const experiments = [
+    { id: "semiconductor_baseline", description: "Semiconductor external signal baseline", weights: {} },
+  ];
+
+  for (const weight of SEMICONDUCTOR_GRID_WEIGHTS) {
+    experiments.push({
+      id: `semiconductor_external_${String(weight).replace(".", "")}`,
+      description: `All semiconductor external signals +${weight.toFixed(2)}`,
+      weights: { semiconductor_external: weight },
+    });
+  }
+
+  const aiCapex = [
+    "semiconductor_ai_capex_yoy_x_subgroup_semiconductor",
+    "semiconductor_ai_capex_qoq_x_subgroup_semiconductor",
+    "semiconductor_ai_capex_regime_x_subgroup_semiconductor",
+  ];
+  const foundry = [
+    "semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor",
+    "semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor",
+    "semiconductor_foundry_cycle_x_subgroup_semiconductor",
+  ];
+
+  for (const [familyName, features] of [["ai_capex", aiCapex], ["foundry", foundry]]) {
+    for (const weight of SEMICONDUCTOR_GRID_WEIGHTS) {
+      for (const feature of features) {
+        experiments.push({
+          id: `semiconductor_${familyName}_${feature.includes("yoy") ? "yoy" : feature.includes("qoq") ? "qoq" : feature.includes("mom") ? "mom" : feature.includes("regime") ? "regime" : "cycle"}_${String(weight).replace(".", "")}`,
+          description: `${familyName} ${feature.split("_").at(-1)} +${weight.toFixed(2)}`,
+          weights: { [`feature:${feature}`]: weight },
+        });
+      }
+    }
+  }
+
+  for (const aiWeight of [0, ...SEMICONDUCTOR_GRID_WEIGHTS]) {
+    for (const foundryWeight of [0, ...SEMICONDUCTOR_GRID_WEIGHTS]) {
+      if (aiWeight === 0 && foundryWeight === 0) {
+        continue;
+      }
+      experiments.push({
+        id: `semiconductor_family_ai${String(aiWeight).replace(".", "") || "0"}_tsmc${String(foundryWeight).replace(".", "") || "0"}`,
+        description: `AI CAPEX family +${aiWeight.toFixed(2)}, TSMC/foundry family +${foundryWeight.toFixed(2)}`,
+        weights: {
+          ...(aiWeight ? { "feature-family:ai_capex": aiWeight } : {}),
+          ...(foundryWeight ? { "feature-family:foundry": foundryWeight } : {}),
+        },
+      });
+    }
+  }
+
+  return experiments;
+}
+
 function toDateText(value) {
   if (value instanceof Date) {
     return value.toISOString().slice(0, 10);
@@ -293,7 +369,28 @@ function buildGroupSignals(rows) {
         groupSignals[groupName] = signedScores.length > 0
           ? signedScores.reduce((sum, value) => sum + value, 0) / signedScores.length
           : 0;
+
+        for (const { feature, direction } of definitions) {
+          const raw = getFiniteNumber(row[feature]);
+          const stats = featureStats.get(feature);
+          groupSignals[`feature:${feature}`] = raw === null || !stats || !Number.isFinite(stats.stddev) || stats.stddev === 0
+            ? 0
+            : direction * ((raw - stats.mean) / stats.stddev);
+        }
       }
+
+      groupSignals["feature-family:ai_capex"] = [
+        "semiconductor_ai_capex_yoy_x_subgroup_semiconductor",
+        "semiconductor_ai_capex_qoq_x_subgroup_semiconductor",
+        "semiconductor_ai_capex_regime_x_subgroup_semiconductor",
+      ].map((feature) => groupSignals[`feature:${feature}`] ?? 0)
+        .reduce((sum, value) => sum + value, 0) / 3;
+      groupSignals["feature-family:foundry"] = [
+        "semiconductor_tsmc_revenue_mom_x_subgroup_semiconductor",
+        "semiconductor_tsmc_revenue_yoy_x_subgroup_semiconductor",
+        "semiconductor_foundry_cycle_x_subgroup_semiconductor",
+      ].map((feature) => groupSignals[`feature:${feature}`] ?? 0)
+        .reduce((sum, value) => sum + value, 0) / 3;
 
       perRowSignals.set(`${tradeDate}|${row.ticker}`, groupSignals);
     }
@@ -315,6 +412,22 @@ function scoreRow(row, groupSignals, weights) {
       continue;
     }
 
+    if (groupName.startsWith("feature:")) {
+      const feature = groupName.slice("feature:".length);
+      score += weight * (groupSignals[`feature:${feature}`] ?? 0);
+      continue;
+    }
+
+    if (groupName === "feature-family:ai_capex") {
+      score += weight * (groupSignals["feature-family:ai_capex"] ?? 0);
+      continue;
+    }
+
+    if (groupName === "feature-family:foundry") {
+      score += weight * (groupSignals["feature-family:foundry"] ?? 0);
+      continue;
+    }
+
     const signal = groupSignals[groupName] ?? 0;
     score += weight * signal;
   }
@@ -322,7 +435,7 @@ function scoreRow(row, groupSignals, weights) {
   return score;
 }
 
-function evaluateExperiment(rows, signalsByRow, experiment) {
+function evaluateExperiment(rows, signalsByRow, experiment, topN) {
   const grouped = new Map();
 
   for (const row of rows) {
@@ -349,7 +462,7 @@ function evaluateExperiment(rows, signalsByRow, experiment) {
         }
         return right.probability - left.probability;
       })
-      .slice(0, TOP_N);
+      .slice(0, topN);
 
     topRows.push(...ranked);
   }
@@ -372,6 +485,16 @@ function evaluateExperiment(rows, signalsByRow, experiment) {
       avgProbability: roundMetric(avg(topRows.map((row) => Number(row.probability)))),
       avgScore: roundMetric(avg(topRows.map((row) => Number(row.simulated_score)))),
     },
+    totals: {
+      rows: topRows.length,
+      dates: new Set(topRows.map((row) => row.trade_date_text)).size,
+      hitSum: hitValues.reduce((sum, value) => sum + value, 0),
+      returnSum: topRows.reduce((sum, row) => sum + Number(row.actual_return_5d), 0),
+      excessReturnSum: topRows.reduce((sum, row) => sum + Number(row.actual_excess_return_5d), 0),
+      probabilitySum: topRows.reduce((sum, row) => sum + Number(row.probability), 0),
+      scoreSum: topRows.reduce((sum, row) => sum + Number(row.simulated_score), 0),
+      semiconductorPickCount: topRows.filter((row) => String(row.subgroup_key ?? "").startsWith("semiconductor_")).length,
+    },
     latestTop10: topRows
       .filter((row) => row.trade_date_text === topRows.at(-1)?.trade_date_text)
       .slice(0, 10)
@@ -384,6 +507,44 @@ function evaluateExperiment(rows, signalsByRow, experiment) {
         financialRiskScore: row.financial_risk_score === null ? null : roundMetric(Number(row.financial_risk_score)),
       })),
   };
+}
+
+function mergeExperimentResults(accumulator, result) {
+  const previous = accumulator.get(result.id) ?? {
+    id: result.id,
+    description: result.description,
+    weights: result.weights,
+    totals: {
+      rows: 0, dates: 0, hitSum: 0, returnSum: 0, excessReturnSum: 0,
+      probabilitySum: 0, scoreSum: 0, semiconductorPickCount: 0,
+    },
+    latestTop10: [],
+  };
+
+  for (const [key, value] of Object.entries(result.totals)) {
+    previous.totals[key] += Number(value ?? 0);
+  }
+  previous.latestTop10 = result.latestTop10;
+  accumulator.set(result.id, previous);
+}
+
+function finalizeExperimentResults(accumulator) {
+  return [...accumulator.values()].map((experiment) => {
+    const rows = experiment.totals.rows;
+    return {
+      ...experiment,
+      metrics: {
+        rows,
+        dates: experiment.totals.dates,
+        hitRatio: roundMetric(rows ? experiment.totals.hitSum / rows : null),
+        avgReturn5d: roundMetric(rows ? experiment.totals.returnSum / rows : null),
+        avgExcessReturn5d: roundMetric(rows ? experiment.totals.excessReturnSum / rows : null),
+        avgProbability: roundMetric(rows ? experiment.totals.probabilitySum / rows : null),
+        avgScore: roundMetric(rows ? experiment.totals.scoreSum / rows : null),
+        semiconductorPickRatio: roundMetric(rows ? experiment.totals.semiconductorPickCount / rows : null),
+      },
+    };
+  });
 }
 
 async function persistHistory(payload) {
@@ -418,33 +579,81 @@ async function getHistoricalEvaluationMap(client, modelVersion) {
   );
 }
 
+async function getStockModel(client, requestedModelVersion) {
+  if (requestedModelVersion) {
+    const { rows } = await client.query(
+      `
+        select model_version, model_type, feature_version, horizon_days, status, metadata
+        from model_registry
+        where model_version = $1
+          and model_type = 'stock'
+        limit 1
+      `,
+      [requestedModelVersion],
+    );
+    return rows[0] ?? null;
+  }
+
+  const models = await getActiveModels(client);
+  return models.find((row) => row.model_type === "stock" && row.status === "active" && !row.metadata?.ticker) ?? null;
+}
+
 async function run() {
   const startedAt = new Date().toISOString();
+  const requestedModelVersion = readArgument("modelVersion");
+  const semiconductorOnly = process.argv.includes("--semiconductor-only");
+  const semiconductorGrid = process.argv.includes("--semiconductor-grid");
+  const requestedTopN = Number(readArgument("topN"));
+  const requestedChunkDays = Number(readArgument("chunkDays"));
+  const chunkDays = Number.isInteger(requestedChunkDays) && requestedChunkDays > 0 ? requestedChunkDays : 15;
+  const topN = Number.isInteger(requestedTopN) && requestedTopN > 0
+    ? requestedTopN
+    : semiconductorOnly ? 5 : TOP_N;
 
   const payload = await withClient(async (client) => {
-    const models = await getActiveModels(client);
-    const stockModelRow = models.find((row) => row.model_type === "stock" && row.status === "active");
+    const stockModelRow = await getStockModel(client, requestedModelVersion);
     const stockModel = stockModelRow?.metadata?.model;
 
     if (!stockModelRow || !stockModel) {
       throw new Error("Active stock model metadata is missing.");
     }
 
-    const sourceRows = await getHistoricalPredictionFeatureRows(client, "stock");
     const evaluationMap = await getHistoricalEvaluationMap(client, stockModelRow.model_version);
-    const rowsWithProbabilities = buildRowsWithProbabilities(sourceRows, stockModel)
-      .map((row) => {
-        const evaluation = evaluationMap.get(`${row.trade_date_text}|${row.ticker}`);
-        return {
-          ...row,
-          actual_return_5d: evaluation?.actual_return_5d ?? null,
-          actual_excess_return_5d: evaluation?.actual_excess_return_5d ?? null,
-          hit_flag: evaluation?.hit_flag ?? 0,
-        };
-      })
-      .filter((row) => row.actual_return_5d !== null && row.actual_excess_return_5d !== null);
-    const signalsByRow = buildGroupSignals(rowsWithProbabilities);
-    const experiments = EXPERIMENTS.map((experiment) => evaluateExperiment(rowsWithProbabilities, signalsByRow, experiment));
+    const experimentDefinitions = semiconductorOnly || semiconductorGrid ? buildSemiconductorExperiments() : EXPERIMENTS;
+    const historicalDates = await getHistoricalPredictionDates(client, "stock");
+    const experimentResults = new Map();
+    let sourceRowCount = 0;
+    let evaluatedDateCount = 0;
+
+    for (let startIndex = 0; startIndex < historicalDates.length; startIndex += chunkDays) {
+      const dateChunk = historicalDates.slice(startIndex, startIndex + chunkDays);
+      const sourceRows = await getHistoricalPredictionFeatureRows(client, "stock", {
+        dateFrom: toDateText(dateChunk[0]),
+        dateTo: toDateText(dateChunk.at(-1)),
+        subgroupOnly: semiconductorOnly ? "semiconductor_" : null,
+      });
+      sourceRowCount += sourceRows.length;
+
+      const rowsWithProbabilities = buildRowsWithProbabilities(sourceRows, stockModel)
+        .map((row) => {
+          const evaluation = evaluationMap.get(`${row.trade_date_text}|${row.ticker}`);
+          return {
+            ...row,
+            actual_return_5d: evaluation?.actual_return_5d ?? getFiniteNumber(row.actual_return),
+            actual_excess_return_5d: evaluation?.actual_excess_return_5d ?? getFiniteNumber(row.actual_excess_return_5d),
+            hit_flag: evaluation?.hit_flag ?? Number(row.hit_flag ?? 0),
+          };
+        })
+        .filter((row) => row.actual_return_5d !== null && row.actual_excess_return_5d !== null);
+      evaluatedDateCount += new Set(rowsWithProbabilities.map((row) => row.trade_date_text)).size;
+      const signalsByRow = buildGroupSignals(rowsWithProbabilities);
+
+      for (const experiment of experimentDefinitions) {
+        mergeExperimentResults(experimentResults, evaluateExperiment(rowsWithProbabilities, signalsByRow, experiment, topN));
+      }
+    }
+
+    const experiments = finalizeExperimentResults(experimentResults);
 
     experiments.sort((left, right) => (right.metrics.avgExcessReturn5d ?? -999) - (left.metrics.avgExcessReturn5d ?? -999));
 
@@ -452,9 +661,13 @@ async function run() {
       startedAt,
       finishedAt: new Date().toISOString(),
       modelVersion: stockModelRow.model_version,
-      topN: TOP_N,
-      sourceRowCount: sourceRows.length,
-      evaluatedDateCount: new Set(rowsWithProbabilities.map((row) => row.trade_date_text)).size,
+      modelStatus: stockModelRow.status,
+      scope: semiconductorOnly ? "semiconductor_subgroups_only" : "all_stocks",
+      experimentScope: semiconductorGrid ? "semiconductor_external_weight_grid" : "default_weight_grid",
+      topN,
+      chunkDays,
+      sourceRowCount,
+      evaluatedDateCount,
       experiments,
     };
   });

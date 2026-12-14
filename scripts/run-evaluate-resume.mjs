@@ -18,7 +18,7 @@ function parseArgs(argv) {
 
     if (raw === "--modelType" || raw.startsWith("--modelType=")) {
       const value = raw.includes("=") ? raw.split("=")[1] : argv[index + 1];
-      if (value === "stock" || value === "sector" || value === "all") {
+      if (value === "stock" || value === "stock_1d" || value === "sector" || value === "all") {
         args.modelType = value;
       }
 
@@ -126,7 +126,7 @@ function runNodeScript(args) {
 
 async function getModelProgress(client, modelType) {
   const predictionTable = modelType === "sector" ? "sector_prediction_daily" : "stock_prediction_daily";
-  const entityType = modelType === "sector" ? "sector" : "stock";
+  const entityType = modelType === "sector" ? "sector" : modelType;
   const { rows } = await client.query(
     `
       with active as (
@@ -204,21 +204,28 @@ async function runModelResumeLoop(modelType, maxDates, maxPasses) {
 async function run() {
   const args = parseArgs(process.argv.slice(2));
   const shouldRunStock = args.modelType === "all" || args.modelType === "stock";
+  const shouldRunStockOneDay = args.modelType === "all" || args.modelType === "stock_1d";
   const shouldRunSector = args.modelType === "all" || args.modelType === "sector";
 
   const stockProgress = shouldRunStock
     ? await runModelResumeLoop("stock", args.stockMaxDates, args.maxPasses)
     : [];
+  const stockOneDayProgress = shouldRunStockOneDay
+    ? await runModelResumeLoop("stock_1d", args.stockMaxDates, args.maxPasses)
+    : [];
   const sectorProgress = shouldRunSector
     ? await runModelResumeLoop("sector", args.sectorMaxDates, args.maxPasses)
     : [];
   const finalStock = await withClient((client) => getModelProgress(client, "stock"));
+  const finalStockOneDay = await withClient((client) => getModelProgress(client, "stock_1d"));
   const finalSector = await withClient((client) => getModelProgress(client, "sector"));
 
   console.log(JSON.stringify({
     stock: finalStock,
+    stockOneDay: finalStockOneDay,
     sector: finalSector,
     stockProgress,
+    stockOneDayProgress,
     sectorProgress,
   }, null, 2));
 }

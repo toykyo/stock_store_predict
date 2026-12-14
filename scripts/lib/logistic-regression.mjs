@@ -17,6 +17,33 @@ function standardDeviation(values, avg) {
   return Math.sqrt(variance);
 }
 
+function getSampleWeight(row) {
+  const value = Number(row.sample_weight);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+function weightedMean(values, weights) {
+  const totalWeight = weights.reduce((sum, value) => sum + value, 0);
+  if (totalWeight <= 0) {
+    return mean(values);
+  }
+
+  return values.reduce((sum, value, index) => sum + value * weights[index], 0) / totalWeight;
+}
+
+function weightedStandardDeviation(values, weights, avg) {
+  const totalWeight = weights.reduce((sum, value) => sum + value, 0);
+  if (totalWeight <= 0) {
+    return standardDeviation(values, avg);
+  }
+
+  const variance = values.reduce(
+    (sum, value, index) => sum + weights[index] * (value - avg) ** 2,
+    0,
+  ) / totalWeight;
+  return Math.sqrt(variance);
+}
+
 function aucScore(labels, scores) {
   const pairs = labels.map((label, index) => ({ label, score: scores[index] })).sort((a, b) => a.score - b.score);
   let negativeCount = 0;
@@ -37,6 +64,38 @@ function aucScore(labels, scores) {
   }
 
   return (rankSum - positiveCount * (positiveCount + 1) / 2) / (positiveCount * negativeCount);
+}
+
+function buildExpectedReturnCurve(rows, scores) {
+  const observations = rows.map((row, index) => ({
+    probability: scores[index],
+    actualReturn: Number(row.actual_return ?? row.actual_return_5d ?? 0),
+  }));
+  const overallAverage = observations.length === 0
+    ? null
+    : observations.reduce((sum, row) => sum + row.actualReturn, 0) / observations.length;
+
+  return {
+    overallAverage,
+    buckets: Array.from({ length: 5 }, (_, index) => {
+      const minProbability = index / 5;
+      const maxProbability = (index + 1) / 5;
+      const bucketRows = observations.filter((row) => (
+        row.probability >= minProbability
+        && (index === 4 ? row.probability <= maxProbability : row.probability < maxProbability)
+      ));
+      const averageReturn = bucketRows.length > 0
+        ? bucketRows.reduce((sum, row) => sum + row.actualReturn, 0) / bucketRows.length
+        : overallAverage;
+
+      return {
+        minProbability,
+        maxProbability,
+        sampleCount: bucketRows.length,
+        averageReturn,
+      };
+    }),
+  };
 }
 
 export function trainLogisticRegression(rows, featureNames, options = {}) {
@@ -60,11 +119,12 @@ export function trainLogisticRegression(rows, featureNames, options = {}) {
 
   const means = {};
   const stds = {};
+  const trainingWeights = trainingRows.map(getSampleWeight);
 
   for (const featureName of featureNames) {
     const values = trainingRows.map((row) => Number(row[featureName]));
-    const avg = mean(values);
-    const std = standardDeviation(values, avg);
+    const avg = weightedMean(values, trainingWeights);
+    const std = weightedStandardDeviation(values, trainingWeights, avg);
     means[featureName] = avg;
     stds[featureName] = std > 0 ? std : 1;
   }
@@ -81,9 +141,11 @@ export function trainLogisticRegression(rows, featureNames, options = {}) {
       const endIndex = Math.min(startIndex + effectiveBatchSize, trainingRows.length);
       const gradient = new Array(featureNames.length).fill(0);
       let biasGradient = 0;
+      let batchWeight = 0;
 
       for (let rowIndex = startIndex; rowIndex < endIndex; rowIndex += 1) {
         const row = trainingRows[rowIndex];
+        const sampleWeight = trainingWeights[rowIndex];
         let linear = bias;
         for (let index = 0; index < featureNames.length; index += 1) {
           const featureName = featureNames[index];
@@ -93,16 +155,17 @@ export function trainLogisticRegression(rows, featureNames, options = {}) {
 
         const prediction = sigmoid(linear);
         const error = prediction - Number(row.label);
-        biasGradient += error;
+        biasGradient += error * sampleWeight;
+        batchWeight += sampleWeight;
 
         for (let index = 0; index < featureNames.length; index += 1) {
           const featureName = featureNames[index];
           const standardized = (Number(row[featureName]) - means[featureName]) / stds[featureName];
-          gradient[index] += error * standardized;
+          gradient[index] += error * standardized * sampleWeight;
         }
       }
 
-      const denominator = endIndex - startIndex;
+      const denominator = batchWeight > 0 ? batchWeight : endIndex - startIndex;
       bias -= learningRate * (biasGradient / denominator);
 
       for (let index = 0; index < featureNames.length; index += 1) {
@@ -130,7 +193,7 @@ export function trainLogisticRegression(rows, featureNames, options = {}) {
     .map((row, index) => ({
       probability: validationScores[index],
       label: validationLabels[index],
-      actualReturn: Number(row.actual_return_5d ?? 0),
+      actualReturn: Number(row.actual_return ?? row.actual_return_5d ?? 0),
     }))
     .sort((left, right) => right.probability - left.probability);
   const topBucket = ranked.slice(0, Math.max(1, Math.ceil(ranked.length * 0.2)));
@@ -140,16 +203,19 @@ export function trainLogisticRegression(rows, featureNames, options = {}) {
   const topBucketAvgExcess = topBucket.length === 0
     ? null
     : topBucket.reduce((sum, row) => sum + row.actualReturn, 0) / topBucket.length;
+  const expectedReturnCurve = buildExpectedReturnCurve(validationRows, validationScores);
 
   return {
     model,
     metrics: {
       trainingRows: trainingRows.length,
       validationRows: validationRows.length,
+      effectiveTrainingWeight: trainingWeights.reduce((sum, value) => sum + value, 0),
       accuracy,
       auc: validationRows.length > 1 ? aucScore(validationLabels, validationScores) : null,
       topBucketHitRatio,
       topBucketAvgExcess,
+      expectedReturnCurve,
     },
   };
 }

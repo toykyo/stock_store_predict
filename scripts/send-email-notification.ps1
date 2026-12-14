@@ -6,7 +6,11 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$LogFile,
 
-  [int]$ExitCode = 0
+  [int]$ExitCode = 0,
+
+  [switch]$ValidateOnly,
+
+  [switch]$TestOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,7 +73,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $envMap = Read-DotEnv -Path (Join-Path $root ".env")
 
 $enabled = (Get-Setting -EnvMap $envMap -Name "EMAIL_NOTIFY_ENABLED" -Default "false").ToLowerInvariant()
-if ($enabled -notin @("1", "true", "yes", "on")) {
+if (-not $ValidateOnly -and $enabled -notin @("1", "true", "yes", "on")) {
   exit 0
 }
 
@@ -85,6 +89,14 @@ $subjectPrefix = Get-Setting -EnvMap $envMap -Name "EMAIL_SUBJECT_PREFIX" -Defau
 if ([string]::IsNullOrWhiteSpace($smtpHost) -or
     [string]::IsNullOrWhiteSpace($from) -or
     [string]::IsNullOrWhiteSpace($to)) {
+  throw "Email notification is enabled but EMAIL_SMTP_HOST, EMAIL_FROM, or EMAIL_TO is missing."
+}
+if ($smtpHost -eq "smtp.gmail.com" -and
+    ([string]::IsNullOrWhiteSpace($smtpUser) -or [string]::IsNullOrWhiteSpace($smtpPassword))) {
+  throw "Gmail notification requires EMAIL_SMTP_USER and EMAIL_SMTP_PASSWORD (Google app password)."
+}
+if ($ValidateOnly) {
+  Write-Output "Email notification configuration is ready."
   exit 0
 }
 
@@ -94,16 +106,18 @@ $to.Split(",; ", [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Obje
   [void]$mail.To.Add($_)
 }
 
-$statusText = if ($Status -eq "success") { "completed" } else { "failed" }
-$mail.Subject = "$subjectPrefix nightly job $statusText"
-
 $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-$tail = ""
-if (Test-Path -LiteralPath $LogFile) {
-  $tail = (Get-Content -LiteralPath $LogFile -Tail 40) -join [Environment]::NewLine
-}
-
-$mail.Body = @"
+if ($TestOnly) {
+  $mail.Subject = "$subjectPrefix email test"
+  $mail.Body = "SMTP test sent at $timestamp. No nightly job failed."
+} else {
+  $statusText = if ($Status -eq "success") { "completed" } else { "failed" }
+  $mail.Subject = "$subjectPrefix nightly job $statusText"
+  $tail = ""
+  if (Test-Path -LiteralPath $LogFile) {
+    $tail = (Get-Content -LiteralPath $LogFile -Tail 40) -join [Environment]::NewLine
+  }
+  $mail.Body = @"
 nightly job status: $Status
 timestamp: $timestamp
 exit code: $ExitCode
@@ -112,12 +126,21 @@ log file: $LogFile
 recent log:
 $tail
 "@
+}
 
 $smtp = New-Object System.Net.Mail.SmtpClient($smtpHost, $smtpPort)
 $smtp.EnableSsl = $smtpSecure -in @("1", "true", "yes", "on")
 
 if (-not [string]::IsNullOrWhiteSpace($smtpUser)) {
-  $smtp.Credentials = New-Object System.Net.NetworkCredential($smtpUser, $smtpPassword)
+  $smtp.Credentials = New-Object System.Net.NetworkCredential($smtpUser, $smtpPassword.Replace(" ", ""))
 }
 
-$smtp.Send($mail)
+$smtp.Timeout = 30000
+try {
+  $smtp.Send($mail)
+  if ($TestOnly) { Write-Output "SMTP test email sent." }
+}
+finally {
+  $mail.Dispose()
+  $smtp.Dispose()
+}
