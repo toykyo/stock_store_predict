@@ -3,6 +3,8 @@ import { attachStockIndustryNews } from "../../forex-factory-collector/stock_ind
 import { getNaverIndustryDataProfile, FACTORS } from "./config/naver-industry-data.mjs";
 import {SECTOR_KOSIS_PROXY_CODES} from "./config/industry-kosis-proxy-registry.mjs";
 import { fitMaturedRows, getFeedbackSummary } from "../../forex-factory-collector/model_feedback.mjs";
+import { chartSignals, STOCK_CHART_SIGNAL_FEATURES,
+  decideStockChartSignalCandidate } from "../../forex-factory-collector/stock_chart_signals.mjs";
 import { INDUSTRY_FEATURE_NAMES, TAXONOMY_VERSION } from "./config/model-industries.mjs";
 import { closePool, withClient } from "./lib/db.mjs";
 import { getEnv } from "./lib/env.mjs";
@@ -719,7 +721,7 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
       && (latestFeatureValues[name] === null || latestFeatureValues[name] === undefined
         || !Number.isFinite(Number(latestFeatureValues[name]))))
     : [];
-  const featureNames = [...new Set([
+  let featureNames = [...new Set([
     ...featureSelection.selected.filter((name) => !latestUnavailableCandidates.includes(name)),
     ...(stockFeatureConfig.requiredCandidates ?? []),
   ])];
@@ -753,13 +755,47 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
     const feedback = metadataOverrides.ticker
       ? await getFeedbackSummary(client, {ticker:metadataOverrides.ticker,horizon:horizonDays,asOf:dataAsOf})
       : null;
-    const { model, metrics } = fit(completeTrainingRows, featureNames, {
+    const fitOptions = {
       learningRate: modelType.startsWith("stock") ? 0.03 : 0.05,
       iterations: modelType.startsWith("stock") ? 12 : 20,
       batchSize: modelType.startsWith("stock") ? 4096 : 2048,
       l2: 0.0005,
       splitRatio: 0.8,
-    });
+    };
+    let chosenFit = fit(completeTrainingRows, featureNames, fitOptions);
+    let chosenTrainingRows = completeTrainingRows;
+    let chartSignalTrial = { decision: "not_applicable", apply: false };
+    if (metadataOverrides.selectionMode === "industry_selected_stock") {
+      const latestSignals = chartSignals(latestFeatureValues);
+      const chartComparableRows = completeTrainingRows.filter((row) =>
+        STOCK_CHART_SIGNAL_FEATURES.every((name) => row[name] !== null && row[name] !== undefined
+          && Number.isFinite(Number(row[name]))));
+      const latestComplete = STOCK_CHART_SIGNAL_FEATURES.every((name) =>
+        latestSignals[name] !== null && Number.isFinite(Number(latestSignals[name])));
+      if (latestComplete && chartComparableRows.length >= 120) {
+        try {
+          const candidateNames = [...featureNames, ...STOCK_CHART_SIGNAL_FEATURES];
+          const matchedBaseFit = chartComparableRows.length === completeTrainingRows.length
+            ? chosenFit : fit(chartComparableRows, featureNames, fitOptions);
+          const candidateFit = fit(chartComparableRows, candidateNames, fitOptions);
+          chartSignalTrial = { ...decideStockChartSignalCandidate(matchedBaseFit.metrics, candidateFit.metrics),
+            matchedRows: chartComparableRows.length, baseRows: completeTrainingRows.length };
+          if (chartSignalTrial.apply) {
+            featureNames = candidateNames;
+            chosenFit = candidateFit;
+            chosenTrainingRows = chartComparableRows;
+          }
+        } catch (error) {
+          chartSignalTrial = { decision: "candidate_fit_failed", apply: false,
+            error: error instanceof Error ? error.message : String(error) };
+        }
+      } else {
+        chartSignalTrial = { decision: "insufficient_chart_inputs", apply: false,
+          matchedRows: chartComparableRows.length, baseRows: completeTrainingRows.length,
+          latestComplete };
+      }
+    }
+    const { model, metrics } = chosenFit;
 
     await saveModelRegistry(client, {
       model_version: modelVersion,
@@ -771,6 +807,7 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
       status: activate ? "active" : "candidate",
       metadata: {
         algorithm: "logistic_regression",
+        chartSignalTrial,
         feedback,
         modelIndustryTaxonomy: TAXONOMY_VERSION,
         modelIndustryMode: "asof",
@@ -791,7 +828,7 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
         excludedFeatures: stockFeatureConfig.excludedFeatures,
         sourceRowCount: sourceRows.length,
         sampledRowCount: rows.length,
-        usableTrainingRowCount: completeTrainingRows.length,
+        usableTrainingRowCount: chosenTrainingRows.length,
         industryFeatureProfile: stockFeatureConfig.industryFeatureProfile ?? null,
         dataAsOf,
         recencyWeighting: {
@@ -818,6 +855,7 @@ async function trainOneModel(client, modelType, sourceRows, metadataOverrides = 
       modelVersion,
       metadata: {
         model,
+        chartSignalTrial,
       },
       metrics,
     };

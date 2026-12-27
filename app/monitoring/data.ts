@@ -199,18 +199,18 @@ const STOCK_FINANCIAL_REASON_FALLBACK_SQL = `
        and coalesce(fa.weak_retained_earnings_flag, 0) = 0
        and coalesce(fa.long_operating_cycle_flag, 0) = 0
        and coalesce(fa.financial_judgement, '') = 'pass'
-      then '二쇱슂 ?щТ 寃쎄퀬 ?놁쓬'
+      then '주요 재무 경고 없음'
       else concat_ws(', ',
-        case when coalesce(fa.low_interest_coverage_flag, 0) = 1 then '?댁옄蹂댁긽諛곗쑉 遺議? end,
-        case when coalesce(fa.high_debt_ratio_flag, 0) = 1 then '遺梨꾨퉬???믪쓬' end,
-        case when coalesce(fa.low_current_ratio_flag, 0) = 1 then '?좊룞鍮꾩쑉 ??쓬' end,
-        case when coalesce(fa.low_quick_ratio_flag, 0) = 1 then '?뱀쥖鍮꾩쑉 ??쓬' end,
-        case when coalesce(fa.weak_retained_earnings_flag, 0) = 1 then '?꾩쟻 ?댁씡?щ젰 痍⑥빟' end,
-        case when coalesce(fa.long_operating_cycle_flag, 0) = 1 then '?곸뾽二쇨린 ?κ린' end,
+        case when coalesce(fa.low_interest_coverage_flag, 0) = 1 then '이자보상배율 부족' end,
+        case when coalesce(fa.high_debt_ratio_flag, 0) = 1 then '부채비율 높음' end,
+        case when coalesce(fa.low_current_ratio_flag, 0) = 1 then '유동비율 낮음' end,
+        case when coalesce(fa.low_quick_ratio_flag, 0) = 1 then '당좌비율 낮음' end,
+        case when coalesce(fa.weak_retained_earnings_flag, 0) = 1 then '이익잉여금 취약' end,
+        case when coalesce(fa.long_operating_cycle_flag, 0) = 1 then '영업주기 장기화' end,
         case
           when coalesce(fa.financial_judgement, '') in ('review', 'reject')
            and coalesce(fa.profitability_quality_score, 100) < 45
-          then '?섏씡??異붽? ?뺤씤 ?꾩슂'
+          then '수익성 추가 확인 필요'
         end
       )
     end
@@ -765,6 +765,25 @@ export async function getOperationsStatus(): Promise<OperationsStatus> {
       sources: sourceResult.rows.map((row) => ({ label: String(row.label), latestDate: toDateText(row.latest_date), rowCount: Number(row.row_count) })),
       modelExecutionEnabled: process.env.MODEL_OPERATION_EXECUTION_ENABLED === "true",
     };
+  } finally {
+    client.release();
+  }
+}
+
+export async function getLatestMacroTradeDate(): Promise<string | null> {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required for monitoring.");
+  }
+
+  const client = await getPool().connect();
+  try {
+    const result = await client.query(`
+      select trade_date
+      from macro_feature_daily
+      order by trade_date desc
+      limit 1
+    `);
+    return toDateText(result.rows[0]?.trade_date);
   } finally {
     client.release();
   }

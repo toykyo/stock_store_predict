@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const items = [
-  { href: "/", label: "추천 산업" },
+  { href: "/", label: "홈" },
+  { href: "/industries", label: "추천 산업" },
   { href: "/recommended-stocks", label: "추천 종목" },
   { href: "/market-factors", label: "시장 변수" },
   { href: "/briefing", label: "시장 브리핑" },

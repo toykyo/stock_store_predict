@@ -3,6 +3,7 @@ import {ensureNaverClassificationFallback} from "./classification-fallback.mjs";
 import {SECTOR_KOSIS_PROXY_CODES,kosisProxyFactorKey} from "../config/industry-kosis-proxy-registry.mjs";
 import {SECTOR_CUSTOMS_EXPORT_CODES,customsExportFactorKey} from "../config/industry-customs-export-registry.mjs";
 import { RELEASE_INDICATORS } from "../lib/macro-release-signals.mjs";
+import { attachStockChartSignals } from "../../../forex-factory-collector/stock_chart_signals.mjs";
 
 export const MACRO_RELEASE_FEATURE_NAMES = RELEASE_INDICATORS.flatMap(({ key }) => [
   `event_${key}_surprise`,
@@ -2193,7 +2194,7 @@ export async function getTrainingDataset(client, modelType, options = {}) {
     ${stockTrainingSampleSql}
     order by f.trade_date, f.ticker
   `, [options.ticker ?? null, options.businessGroup ?? null]);
-  return attachModelIndustries(client, attachMacroReleaseFeatures(rows), options);
+  return attachModelIndustries(client, attachStockChartSignals(attachMacroReleaseFeatures(rows)), options);
 }
 
 export async function getActiveModels(client) {
@@ -2320,7 +2321,7 @@ export async function getLatestPredictionFeatureRows(client, modelType, options 
     ${stockEligibilityFilter}
     order by f.ticker
   `);
-  return attachModelIndustries(client, attachMacroReleaseFeatures(rows), options);
+  return attachModelIndustries(client, attachStockChartSignals(attachMacroReleaseFeatures(rows)), options);
 }
 
 export async function getHistoricalPredictionDates(client, modelType, options = {}) {
@@ -2444,7 +2445,7 @@ export async function getHistoricalPredictionFeatureRows(client, modelType, opti
       ${STOCK_MODEL_QUANT_FILTER_SQL}
     order by f.trade_date, f.ticker
   `, [dateFrom, dateTo, subgroupOnly]);
-  return attachModelIndustries(client, attachMacroReleaseFeatures(rows), options);
+  return attachModelIndustries(client, attachStockChartSignals(attachMacroReleaseFeatures(rows)), options);
 }
 
 export async function replaceSectorPredictions(client, predictionDate, modelVersion, rows) {

@@ -582,6 +582,11 @@ async function main() {
       }
     }
   }
+  try {
+    await runNightlyStep("generate-home-mover-explanations", ["../forex-factory-collector/generate_home_mover_explanations.mjs"], Number(getEnv("HOME_MOVER_LLM_TIMEOUT_MS", "900000")));
+  } catch (error) {
+    recordFailure("generate-home-mover-explanations", error);
+  }
   for (const [name, args] of [
     ["audit-industry-news-status", ["../forex-factory-collector/audit_industry_news_status.mjs"]],
     ["audit-industry-attention", ["../forex-factory-collector/audit_industry_attention.mjs", "--save"]],
